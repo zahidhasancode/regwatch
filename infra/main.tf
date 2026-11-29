@@ -313,3 +313,67 @@ resource "aws_cloudwatch_metric_alarm" "queue_backing_up" {
   dimensions          = { QueueName = aws_sqs_queue.work.name }
   alarm_actions       = [aws_sns_topic.alarms.arn]
 }
+
+# ------------------------------------------------------------------ compute
+# The crawler needs no model and no API key: it only fetches documents into S3.
+# That is why it can run daily from the first deploy at effectively zero cost,
+# and why the agent is a separate function that runs over what it leaves behind.
+
+resource "aws_lambda_function" "crawler" {
+  function_name = "${local.name}-crawler"
+  role          = aws_iam_role.lambda.arn
+  handler       = "regwatch.lambdas.crawler.handler"
+  runtime       = "python3.13"
+  # Graviton: cheaper per millisecond and faster than x86 for this workload.
+  architectures = ["arm64"]
+  memory_size   = var.lambda_memory_mb
+  timeout       = var.lambda_timeout_s
+
+  filename         = "${path.module}/build/crawler.zip"
+  source_code_hash = filebase64sha256("${path.module}/build/crawler.zip")
+
+  environment {
+    variables = {
+      REGWATCH_BUCKET = aws_s3_bucket.raw.bucket
+      LOG_LEVEL       = "INFO"
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.crawler]
+}
+
+resource "aws_lambda_event_source_mapping" "crawler" {
+  event_source_arn = aws_sqs_queue.work.arn
+  function_name    = aws_lambda_function.crawler.arn
+
+  # One message per invocation: a crawl is a long single unit of work, and
+  # batching them would risk the 15-minute ceiling for no benefit.
+  batch_size = 1
+
+  # Without this, one failing message sends the whole batch round again and
+  # the successful ones are reprocessed.
+  function_response_types = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    # One crawl at a time. The Publications Office is a shared public service
+    # and concurrent crawlers would hammer it for no gain — the work is
+    # rate-limited anyway.
+    maximum_concurrency = 2
+  }
+}
+
+# Something has to notice a function that is failing every run.
+resource "aws_cloudwatch_metric_alarm" "crawler_errors" {
+  alarm_name          = "${local.name}-crawler-errors"
+  alarm_description   = "The crawler Lambda is erroring. See docs/RUNBOOK.md."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 2
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions          = { FunctionName = aws_lambda_function.crawler.function_name }
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+}

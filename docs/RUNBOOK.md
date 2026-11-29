@@ -3,6 +3,21 @@
 What to do when something is wrong. Written for the person on call, who is currently
 also the person who wrote it — so it assumes nothing and spells out the commands.
 
+## Is the crawl running?
+
+```bash
+aws lambda invoke --function-name regwatch-dev-crawler \
+  --cli-binary-format raw-in-base64-out --payload '{"days":3,"limit":5}' /tmp/out.json
+cat /tmp/out.json
+
+aws logs tail /aws/lambda/regwatch-dev-crawler --since 24h --format short \
+  | grep crawl_complete
+```
+
+A healthy run logs `crawl_complete` with `failed: 0`. A run where
+`not_modified` equals `discovered` means nothing changed, which is the normal
+state most days — not a fault.
+
 ## Health check
 
 ```bash
@@ -32,8 +47,16 @@ aws sqs receive-message --queue-url "$REGWATCH_DLQ_URL" --max-number-of-messages
 Replay once the cause is fixed:
 
 ```bash
-python scripts/replay_dlq.py --limit 50        # not written yet
+aws sqs receive-message --queue-url "$REGWATCH_DLQ_URL" --max-number-of-messages 10 \
+  | jq -r '.Messages[].Body' \
+  | while read -r body; do
+      aws sqs send-message --queue-url "$REGWATCH_QUEUE_URL" --message-body "$body"
+    done
 ```
+
+Note that a message which cannot be parsed will fail again however often it is
+replayed; the handler reports it as a batch item failure precisely so it lands
+in the DLQ instead of looping. Fix the sender, not the message.
 
 If the same document fails repeatedly, disable that source rather than letting it fill
 the DLQ, and open an entry in `docs/INCIDENTS.md`.

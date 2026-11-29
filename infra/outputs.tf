@@ -40,3 +40,8 @@ output "env_file" {
     REGWATCH_DLQ_URL=${aws_sqs_queue.dlq.url}
   EOT
 }
+
+output "crawler_function" {
+  description = "Invoke manually: aws lambda invoke --function-name <this> --payload '{}' out.json"
+  value       = aws_lambda_function.crawler.function_name
+}

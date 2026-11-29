@@ -118,10 +118,12 @@ Kept honest, because the point of this project is that its claims hold up.
 | Multi-agent: router, 4 domain specialists in parallel, aggregator, critic | **Built** |
 | Human-in-the-loop approval that pauses the graph | **Built** |
 | BOE crawler | Not built |
+| Agent worker Lambda | Not built — needs the API key |
+| Approval interface | Not built |
 | Delivery (SES) | Not built |
-| AWS infrastructure (Terraform) | **Deployed** to eu-south-2 — 20 resources, smoke-tested |
+| AWS infrastructure (Terraform) | **Deployed** to eu-south-2, smoke-tested |
+| Crawler Lambda, daily at 06:30 Madrid | **Live** — SQS-triggered, 13 tests |
 | S3 raw store, same key layout as local | **Built**, 11 tests, crawling into the bucket |
-| Lambda handlers and deployment packaging | Not built |
 
 ## Running it
 
