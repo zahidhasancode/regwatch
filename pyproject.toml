@@ -16,14 +16,13 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "python-dotenv>=1.0",
     "mcp>=2.3",
+    "langgraph>=1.0",
 ]
 
 [project.optional-dependencies]
 # Kept separate so the telemetry and eval layers stay installable and testable
 # without API keys, a database, or a network.
 agent = [
-    "langgraph>=0.2",
-    "langchain-core>=0.3",
     "anthropic>=0.40",
     "boto3>=1.35",
 ]

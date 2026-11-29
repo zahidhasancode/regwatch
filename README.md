@@ -97,10 +97,10 @@ Kept honest, because the point of this project is that its claims hold up.
 | Article-aware text extraction and chunking | **Built** |
 | Corpus search — BM25 over article chunks, metadata filters | **Built**, 20 tests |
 | MCP server exposing the corpus as agent tools | **Built**, 12 tests, 6 read-only tools |
+| Agent graph — triage, retrieve, assess, draft, cite-check, repair | **Built**, 24 tests |
+| Human-in-the-loop approval that pauses the graph | **Built** |
 | BOE crawler | Not built |
-| Agent graph (LangGraph) | Not built |
-| MCP server exposing the corpus as tools | Not built |
-| Approval flow and delivery | Not built |
+| Delivery (SES) | Not built |
 | AWS deployment (Terraform) | Not built |
 
 ## Running it
