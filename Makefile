@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-agent test lint fmt crawl discover eval eval-ablate report clean
+.PHONY: help install install-agent test lint fmt crawl discover label label-stats eval eval-ablate report clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -49,3 +49,9 @@ report: $(VENV)  ## Run everything and write the report JSON to reports/
 clean:  ## Remove the venv and caches
 	rm -rf $(VENV) .pytest_cache
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +
+
+label: $(VENV)  ## Label crawled documents into the golden set (interactive)
+	$(PY) scripts/label.py
+
+label-stats: $(VENV)  ## Golden set progress
+	$(PY) scripts/label.py --stats

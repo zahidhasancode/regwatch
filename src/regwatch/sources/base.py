@@ -149,6 +149,34 @@ class RawStore:
         blobs = sorted(d.glob("*.bin"), key=lambda p: p.stat().st_mtime)
         return [p.stem for p in blobs]
 
+    def iter_documents(self, source: str | None = None) -> Iterator[dict[str, Any]]:
+        """Metadata for every document currently stored, newest publication first.
+
+        This is what the labelling tool walks: everything already fetched, so
+        labelling needs no network and can be done offline.
+        """
+        roots = [self.root / source] if source else sorted(self.root.glob("*"))
+        found: list[dict[str, Any]] = []
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for doc_dir in sorted(root.iterdir()):
+                if not doc_dir.is_dir():
+                    continue
+                pointer = doc_dir / "latest"
+                if not pointer.exists():
+                    continue
+                digest = pointer.read_text(encoding="utf-8").strip()
+                meta_path = doc_dir / f"{digest}.json"
+                if not meta_path.exists():
+                    continue
+                try:
+                    found.append(json.loads(meta_path.read_text(encoding="utf-8")))
+                except json.JSONDecodeError:
+                    continue
+        found.sort(key=lambda m: str(m.get("published", "")), reverse=True)
+        yield from found
+
 
 class RateLimiter:
     """Minimum interval between calls. Public services are a shared resource and

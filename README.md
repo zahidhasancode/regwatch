@@ -91,7 +91,8 @@ Kept honest, because the point of this project is that its claims hold up.
 | Telemetry — per-step tokens, cost, latency, retries, variants | **Built**, 22 tests |
 | Metrics — success rate, p50/p95, cost, ablation comparison | **Built**, 13 tests |
 | Eval harness — golden set, graders, failure taxonomy, CI gate | **Built**, runs against a mock agent |
-| Golden set | **Placeholder tasks only** — real entries pending |
+| Labelling tool — offline, resumable, provenance-tracked | **Built**, 11 tests |
+| Golden set | **Placeholder tasks only** — 30 documents crawled and waiting to be labelled |
 | EUR-Lex crawler — SPARQL discovery, content fetch, change detection | **Built**, 23 tests, verified against the live service |
 | Article-aware text extraction and chunking | **Built** |
 | BOE crawler | Not built |
@@ -107,6 +108,8 @@ make install        # venv + dependencies
 make test           # the full suite, no network or API keys needed
 make discover       # what EUR-Lex published recently (one SPARQL query)
 make crawl          # fetch those documents into the content-addressed raw store
+make label          # label crawled documents into the golden set (offline)
+make label-stats    # golden set progress
 make eval           # golden set against the mock agent
 make eval-ablate    # baseline plus every ablation variant
 ```

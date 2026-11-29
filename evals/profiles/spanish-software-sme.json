@@ -1,0 +1,44 @@
+{
+  "id": "spanish-software-sme",
+  "name": "Spanish software SME building AI features",
+  "description": [
+    "Relevance is always relative to a company. The same regulation is urgent",
+    "for one business and noise for another, and that is the judgement the",
+    "agent is being asked to make. So every golden label is recorded against a",
+    "named profile, and a profile is never edited after labelling starts —",
+    "changing it silently invalidates every label made under it. Add a new",
+    "profile instead."
+  ],
+  "version": 1,
+  "created": "2026-11-29",
+  "profile": {
+    "sector": "software",
+    "sub_sector": "B2B SaaS",
+    "size": "sme",
+    "headcount": 25,
+    "country": "ES",
+    "markets": ["ES", "EU"],
+    "uses_ai": true,
+    "ai_role": "provider and deployer of AI systems in its own product",
+    "processes_personal_data": true,
+    "sells_to": ["businesses"],
+    "regulated_sectors_served": ["none"],
+    "physical_products": false,
+    "imports_goods": false,
+    "employees_in_other_eu_states": false
+  },
+  "relevant_when": [
+    "obligations fall on providers or deployers of AI systems",
+    "data protection, international transfers, or AEPD guidance and decisions",
+    "software, cloud, cybersecurity (NIS2, CRA) or digital services duties",
+    "employment or tax rules affecting a Spanish SME",
+    "reporting or compliance deadlines the company would have to meet"
+  ],
+  "not_relevant_when": [
+    "sector-specific rules for industries it does not operate in",
+    "agriculture, fisheries, chemicals, pharmaceuticals, transport, energy",
+    "trade measures on physical goods it does not import or export",
+    "rules addressed only to member-state authorities with no duty on firms",
+    "appointments, budgets and internal institutional administration"
+  ]
+}
