@@ -162,3 +162,21 @@ def test_both_stores_behave_the_same(store_kind, tmp_path):
     assert s.get("eur-lex", "32026R2593") == b"one"
     assert s.metadata("eur-lex", "32026R2593")["bytes"] == 3
     assert len(list(s.iter_documents())) == 1
+
+
+def test_etag_round_trips_through_s3(store):
+    store.put(
+        FetchedDocument(ref(), b"v1", "application/xhtml+xml", etag='"Con-123"')
+    )
+    assert store.current_etag("eur-lex", "32026R2593") == '"Con-123"'
+    assert store.current_etag("eur-lex", "missing") is None
+
+
+def test_metadata_is_refreshed_even_when_the_bytes_are_unchanged(store):
+    """Same regression as the local store: without this, a stored document
+    never gains an ETag and every crawl re-downloads it in full."""
+    store.put(FetchedDocument(ref(), b"same", "application/xhtml+xml"))
+    assert store.current_etag("eur-lex", "32026R2593") is None
+
+    store.put(FetchedDocument(ref(), b"same", "application/xhtml+xml", etag='"Con-999"'))
+    assert store.current_etag("eur-lex", "32026R2593") == '"Con-999"'

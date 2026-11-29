@@ -167,20 +167,40 @@ class EurLexSource:
 
     # ------------------------------------------------------------------- fetch
 
-    def fetch(self, ref: DocumentRef, *, fmt: str = "xhtml") -> FetchedDocument:
+    def fetch(
+        self,
+        ref: DocumentRef,
+        *,
+        fmt: str = "xhtml",
+        etag: str | None = None,
+    ) -> FetchedDocument | None:
+        """Fetch a document, or return None if it has not changed.
+
+        Passing the stored `etag` makes this a conditional request. CELLAR
+        honours `If-None-Match` and answers 304 with an empty body, which turns
+        a re-crawl of unchanged documents from megabytes into nothing. Measured
+        on 32026R2593: 79,696 bytes unconditionally, 0 bytes with a current
+        ETag, and a full 200 again once the ETag is stale.
+        """
         if fmt not in CONTENT_TYPES:
             raise ValueError(f"fmt must be one of {sorted(CONTENT_TYPES)}, got {fmt!r}")
         accept = CONTENT_TYPES[fmt]
 
-        response = self._request(
-            "GET",
-            f"{CELEX_BASE}/{ref.doc_id}",
-            headers={"Accept": accept, "Accept-Language": self.language},
-        )
+        headers = {"Accept": accept, "Accept-Language": self.language}
+        if etag:
+            headers["If-None-Match"] = etag
+
+        response = self._request("GET", f"{CELEX_BASE}/{ref.doc_id}", headers=headers)
+
+        if response.status_code == 304:
+            return None
+
         return FetchedDocument(
             ref=ref,
             content=response.content,
             content_type=response.headers.get("content-type", accept),
+            etag=response.headers.get("etag"),
+            last_modified=response.headers.get("last-modified"),
         )
 
     # ----------------------------------------------------------------- plumbing

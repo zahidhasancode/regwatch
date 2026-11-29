@@ -84,6 +84,11 @@ class S3RawStore:
     def has(self, source: str, doc_id: str, sha256: str) -> bool:
         return self._exists(self._blob_key(source, doc_id, sha256))
 
+    def current_etag(self, source: str, doc_id: str) -> str | None:
+        """The ETag of the stored version, for a conditional re-fetch."""
+        meta = self.metadata(source, doc_id)
+        return (meta or {}).get("etag")
+
     def put(self, doc: FetchedDocument) -> tuple[str, bool]:
         """Store the document. Returns (key, changed)."""
         digest = doc.sha256
@@ -99,21 +104,26 @@ class S3RawStore:
                 Body=doc.content,
                 ContentType=doc.content_type,
             )
-            meta = {
-                **asdict(doc.ref),
-                "published": doc.ref.published.isoformat(),
-                "sha256": digest,
-                "content_type": doc.content_type,
-                "bytes": len(doc.content),
-                "fetched_at": doc.fetched_at.isoformat(),
-                "previous_sha256": previous,
-            }
-            self._client.put_object(
-                Bucket=self.bucket,
-                Key=self._meta_key(source, doc_id, digest),
-                Body=json.dumps(meta, indent=2, ensure_ascii=False).encode("utf-8"),
-                ContentType="application/json",
-            )
+
+        # Always refresh metadata: fetched_at and the ETag change even when the
+        # bytes do not, and without this a stored document never gains an ETag.
+        meta = {
+            **asdict(doc.ref),
+            "published": doc.ref.published.isoformat(),
+            "sha256": digest,
+            "content_type": doc.content_type,
+            "bytes": len(doc.content),
+            "fetched_at": doc.fetched_at.isoformat(),
+            "previous_sha256": previous,
+            "etag": doc.etag,
+            "last_modified": doc.last_modified,
+        }
+        self._client.put_object(
+            Bucket=self.bucket,
+            Key=self._meta_key(source, doc_id, digest),
+            Body=json.dumps(meta, indent=2, ensure_ascii=False).encode("utf-8"),
+            ContentType="application/json",
+        )
 
         self._client.put_object(
             Bucket=self.bucket,

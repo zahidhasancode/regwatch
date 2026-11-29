@@ -18,7 +18,12 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(ROOT / ".env")
 
 from regwatch.sources.base import RawStore  # noqa: E402
 from regwatch.sources.eurlex import EurLexSource  # noqa: E402
@@ -45,6 +50,16 @@ def main() -> int:
         action="store_true",
         help="force the local store even when $REGWATCH_BUCKET is set",
     )
+    ap.add_argument(
+        "--require-s3",
+        action="store_true",
+        help="fail if no bucket is configured, instead of falling back to disk",
+    )
+    ap.add_argument(
+        "--no-conditional",
+        action="store_true",
+        help="skip If-None-Match and download everything (for measuring the saving)",
+    )
     ap.add_argument("--discover-only", action="store_true")
     ap.add_argument("--show", action="store_true", help="print the first chunks of each document")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -58,12 +73,20 @@ def main() -> int:
     until = date.today()
     since = until - timedelta(days=args.days)
 
+    if args.require_s3 and (args.local or not args.s3):
+        raise SystemExit(
+            "--require-s3 was given but no bucket is configured. Set REGWATCH_BUCKET "
+            "in .env (terraform -chdir=infra output -raw env_file) or pass --s3 BUCKET.\n"
+            "Falling back to local storage silently would make this look like it worked."
+        )
+
     if args.s3 and not args.local:
         store = S3RawStore(bucket=args.s3)
         where = f"s3://{args.s3}/raw"
     else:
         store = RawStore(args.raw)
         where = str(Path(args.raw).resolve())
+    print(f"Storing in: {where}")
 
     print(f"Discovering EUR-Lex documents, {since} to {until} ({args.language})...")
     with EurLexSource(language=args.language, limit=max(args.limit, 50)) as src:
@@ -75,15 +98,23 @@ def main() -> int:
                 print(f"  {r.doc_id:<14} {r.published}  {r.title[:70]}")
             return 0
 
-        fetched = changed_n = skipped = failed = 0
+        fetched = changed_n = skipped = unmodified = failed = 0
         total_bytes = 0
 
         for ref in refs[: args.limit]:
+            known_etag = None if args.no_conditional else store.current_etag(ref.source, ref.doc_id)
             try:
-                doc = src.fetch(ref)
+                doc = src.fetch(ref, etag=known_etag)
             except Exception as exc:  # noqa: BLE001 — one bad document must not stop the crawl
                 failed += 1
                 print(f"  FAIL {ref.doc_id}: {exc}")
+                continue
+
+            if doc is None:
+                # 304: the server says it has not changed, so nothing was
+                # downloaded and nothing downstream needs to run.
+                unmodified += 1
+                print(f"  304  {ref.doc_id:<14} {'—':>9}   {ref.title[:52]}")
                 continue
 
             path, changed = store.put(doc)
@@ -106,8 +137,8 @@ def main() -> int:
                     print(f"         [{c.index}] {c.heading or '(no heading)'}: {preview}...")
 
         print(
-            f"\nfetched {fetched}  changed {changed_n}  unchanged {skipped}  "
-            f"failed {failed}  {total_bytes:,} bytes"
+            f"\ndownloaded {fetched}  changed {changed_n}  same-bytes {skipped}  "
+            f"not-modified(304) {unmodified}  failed {failed}  {total_bytes:,} bytes"
         )
         print(f"raw store: {where}")
     return 0

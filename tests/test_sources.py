@@ -323,3 +323,85 @@ def test_backoff_grows_and_is_capped():
 def test_backoff_jitter_stays_within_bounds():
     for d in backoff_delays(5, base=1.0, cap=8.0, jitter=True):
         assert 0 <= d <= 8.0
+
+
+# ------------------------------------------------------- conditional fetching
+
+
+def test_fetch_sends_if_none_match_when_an_etag_is_known():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["inm"] = request.headers.get("if-none-match")
+        return httpx.Response(200, content=XHTML, headers={"etag": '"Con-123"'})
+
+    ref = DocumentRef("eur-lex", "X", "t", date(2026, 1, 1), "eng", "u")
+    with make_source(handler) as src:
+        doc = src.fetch(ref, etag='"Con-000"')
+
+    assert seen["inm"] == '"Con-000"'
+    assert doc.etag == '"Con-123"'
+
+
+def test_304_returns_none_and_downloads_nothing():
+    def handler(_r):
+        return httpx.Response(304)
+
+    ref = DocumentRef("eur-lex", "X", "t", date(2026, 1, 1), "eng", "u")
+    with make_source(handler) as src:
+        assert src.fetch(ref, etag='"Con-123"') is None
+
+
+def test_no_conditional_header_when_no_etag_is_known():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["has_inm"] = "if-none-match" in request.headers
+        return httpx.Response(200, content=XHTML)
+
+    ref = DocumentRef("eur-lex", "X", "t", date(2026, 1, 1), "eng", "u")
+    with make_source(handler) as src:
+        src.fetch(ref)
+
+    assert seen["has_inm"] is False
+
+
+def test_etag_is_stored_and_read_back_for_the_next_crawl(tmp_path):
+    store = RawStore(tmp_path)
+    ref = DocumentRef("eur-lex", "32026R2593", "t", date(2026, 11, 25), "eng", "u")
+    store.put(
+        FetchedDocument(
+            ref,
+            b"v1",
+            "application/xhtml+xml",
+            etag='"Con-20261126025057000"',
+            last_modified="Thu, 26 Nov 2026 01:50:57 GMT",
+        )
+    )
+
+    assert store.current_etag("eur-lex", "32026R2593") == '"Con-20261126025057000"'
+    meta = store.metadata("eur-lex", "32026R2593")
+    assert meta["last_modified"] == "Thu, 26 Nov 2026 01:50:57 GMT"
+
+
+def test_unknown_document_has_no_etag(tmp_path):
+    assert RawStore(tmp_path).current_etag("eur-lex", "nope") is None
+
+
+def test_metadata_is_refreshed_even_when_the_bytes_are_unchanged(tmp_path):
+    """Regression: put() used to write metadata only for new blobs, so a
+    document already in the store never acquired an ETag and the conditional
+    re-fetch could never fire. Measured cost of the bug: 2.9 MB re-downloaded
+    on every crawl that should have transferred nothing."""
+    store = RawStore(tmp_path)
+    ref = DocumentRef("eur-lex", "32026R2593", "t", date(2026, 11, 25), "eng", "u")
+
+    # first fetch, before the server sent us a validator
+    store.put(FetchedDocument(ref, b"same-bytes", "application/xhtml+xml"))
+    assert store.current_etag("eur-lex", "32026R2593") is None
+
+    # same bytes, but now we have an ETag — it must be persisted
+    store.put(
+        FetchedDocument(ref, b"same-bytes", "application/xhtml+xml", etag='"Con-999"')
+    )
+    assert store.current_etag("eur-lex", "32026R2593") == '"Con-999"'

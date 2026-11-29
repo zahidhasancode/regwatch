@@ -163,8 +163,12 @@ Recorded because each one cost real time to find:
   date query returns documents dated 2028 and 2029. Consolidated CELEX ids start
   with `0`, so new legislation is matched with `^3[0-9]{4}[RLD][0-9]+$`.
 - Document date is not the Official Journal publication date, so crawl windows
-  must overlap. Re-crawling is free: the store is content-addressed, so an
-  unchanged document is recognised and nothing downstream re-runs.
+  must overlap generously.
+- CELLAR honours **conditional requests**. Sending the stored `ETag` as
+  `If-None-Match` returns `304` with an empty body for an unchanged document.
+  Overlapping windows are therefore nearly free: a 20-document re-crawl went
+  from **2,888,710 bytes to 0**. The crawler sends the validator by default;
+  `--no-conditional` turns it off to measure the difference.
 
 ## Evaluation
 

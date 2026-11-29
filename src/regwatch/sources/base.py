@@ -46,6 +46,10 @@ class FetchedDocument:
     content: bytes
     content_type: str
     fetched_at: datetime = field(default_factory=_now)
+    # Validators from the server, kept so the next crawl can ask "has this
+    # changed?" instead of downloading it again to find out.
+    etag: str | None = None
+    last_modified: str | None = None
 
     @property
     def sha256(self) -> str:
@@ -88,6 +92,11 @@ class RawStore:
     def has(self, source: str, doc_id: str, sha256: str) -> bool:
         return (self._dir(source, doc_id) / f"{sha256}.bin").exists()
 
+    def current_etag(self, source: str, doc_id: str) -> str | None:
+        """The ETag of the stored version, for a conditional re-fetch."""
+        meta = self.metadata(source, doc_id)
+        return (meta or {}).get("etag")
+
     def put(self, doc: FetchedDocument) -> tuple[Path, bool]:
         """Store the document. Returns (path, changed).
 
@@ -103,18 +112,25 @@ class RawStore:
 
         if not blob.exists():
             blob.write_bytes(doc.content)
-            meta = {
-                **asdict(doc.ref),
-                "published": doc.ref.published.isoformat(),
-                "sha256": digest,
-                "content_type": doc.content_type,
-                "bytes": len(doc.content),
-                "fetched_at": doc.fetched_at.isoformat(),
-                "previous_sha256": previous,
-            }
-            (d / f"{digest}.json").write_text(
-                json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
+
+        # Metadata is rewritten on every fetch even when the bytes are
+        # unchanged, because fetched_at and the ETag move on. Writing it only
+        # for new blobs meant a document already in the store never acquired an
+        # ETag, so the conditional re-fetch could never fire.
+        meta = {
+            **asdict(doc.ref),
+            "published": doc.ref.published.isoformat(),
+            "sha256": digest,
+            "content_type": doc.content_type,
+            "bytes": len(doc.content),
+            "fetched_at": doc.fetched_at.isoformat(),
+            "previous_sha256": previous,
+            "etag": doc.etag,
+            "last_modified": doc.last_modified,
+        }
+        (d / f"{digest}.json").write_text(
+            json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
 
         (d / "latest").write_text(digest, encoding="utf-8")
         return blob, changed

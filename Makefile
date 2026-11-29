@@ -63,4 +63,4 @@ mcp-http: $(VENV)  ## Run the MCP server over streamable HTTP on :8765
 	$(PY) -m regwatch.mcp.server --raw raw --http --port 8765
 
 crawl-s3: $(VENV)  ## Crawl straight into the S3 bucket named by $REGWATCH_BUCKET
-	$(PY) scripts/crawl.py --days 14 --limit 20
+	$(PY) scripts/crawl.py --days 14 --limit 20 --require-s3
