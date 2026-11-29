@@ -401,7 +401,5 @@ def test_metadata_is_refreshed_even_when_the_bytes_are_unchanged(tmp_path):
     assert store.current_etag("eur-lex", "32026R2593") is None
 
     # same bytes, but now we have an ETag — it must be persisted
-    store.put(
-        FetchedDocument(ref, b"same-bytes", "application/xhtml+xml", etag='"Con-999"')
-    )
+    store.put(FetchedDocument(ref, b"same-bytes", "application/xhtml+xml", etag='"Con-999"'))
     assert store.current_etag("eur-lex", "32026R2593") == '"Con-999"'

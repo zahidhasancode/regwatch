@@ -165,9 +165,7 @@ def test_both_stores_behave_the_same(store_kind, tmp_path):
 
 
 def test_etag_round_trips_through_s3(store):
-    store.put(
-        FetchedDocument(ref(), b"v1", "application/xhtml+xml", etag='"Con-123"')
-    )
+    store.put(FetchedDocument(ref(), b"v1", "application/xhtml+xml", etag='"Con-123"'))
     assert store.current_etag("eur-lex", "32026R2593") == '"Con-123"'
     assert store.current_etag("eur-lex", "missing") is None
 

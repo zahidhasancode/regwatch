@@ -1,7 +1,8 @@
 # regwatch
 
-**An agent that watches EU and Spanish regulatory sources, decides what matters for a
-given company, and drafts a cited brief that a human approves before it is sent.**
+**A multi-agent system that watches EU and Spanish regulatory sources, decides what
+matters for a given company, and drafts a cited brief that a human approves before it
+is sent — and measures whether the extra agents were worth it.**
 
 Running in production since `__LIVE_SINCE__`. Used weekly by `__N__` people.
 
@@ -20,9 +21,25 @@ Running in production since `__LIVE_SINCE__`. Used weekly by `__N__` people.
 
 ## Why this exists
 
-Most agent projects are demos. This one is built to answer the question an engineering
-manager actually asks: **what does an agent cost to run, where does the time go, and how
-do you know it is right?**
+Most agent projects are demos, and most multi-agent projects never check whether the
+extra agents helped. This one is built to answer the questions an engineering manager
+actually asks: **what does it cost to run, where does the time go, how do you know it is
+right — and did four agents beat one?**
+
+The same pipeline runs in `single` mode (one generalist assessor) or `specialists` mode
+(a router fans out to domain experts in parallel, and an aggregator reconciles them), so
+the eval harness compares them directly. Cost per document, measured:
+
+| Variant | Assessors | Cost/doc | vs single |
+|---|---|---|---|
+| single | 1 | $0.00480 | 1.00x |
+| routed | 2 | $0.00800 | 1.67x |
+| all specialists | 4 | $0.00960 | 2.00x |
+| all + critic | 4 | $0.01120 | 2.33x |
+
+Those are the costs. **Whether the accuracy justifies them is the open question**, and it
+is answered by the golden set, not by assertion. If one generalist wins, that is the
+finding and it gets published.
 
 So the instrumentation came first, before the agent. Every run records tokens, cost and
 latency per step, which model served it, how many retries it took, and whether a human
@@ -97,7 +114,8 @@ Kept honest, because the point of this project is that its claims hold up.
 | Article-aware text extraction and chunking | **Built** |
 | Corpus search — BM25 over article chunks, metadata filters | **Built**, 20 tests |
 | MCP server exposing the corpus as agent tools | **Built**, 12 tests, 6 read-only tools |
-| Agent graph — triage, retrieve, assess, draft, cite-check, repair | **Built**, 24 tests |
+| Agent graph — triage, retrieve, assess, draft, cite-check, repair | **Built**, 34 tests |
+| Multi-agent: router, 4 domain specialists in parallel, aggregator, critic | **Built** |
 | Human-in-the-loop approval that pauses the graph | **Built** |
 | BOE crawler | Not built |
 | Delivery (SES) | Not built |
