@@ -1,0 +1,28 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Secrets — nothing with a real credential is ever committed
+.env
+.env.*
+!.env.example
+
+# Run data: traces and reports are regenerated, and can contain source text
+runs/
+*.jsonl
+reports/*.json
+!reports/.gitkeep
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+
+.DS_Store

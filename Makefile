@@ -1,0 +1,45 @@
+.DEFAULT_GOAL := help
+VENV := .venv
+PY := $(VENV)/bin/python
+PIP := $(VENV)/bin/pip
+
+.PHONY: help install test lint fmt eval eval-ablate report clean
+
+help:  ## Show this help
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+
+$(VENV):
+	python3 -m venv $(VENV)
+	$(PIP) install --quiet --upgrade pip
+
+install: $(VENV)  ## Create the venv and install the package with dev extras
+	$(PIP) install --quiet -e ".[dev]"
+	@echo "Installed. Agent extras are separate: make install-agent"
+
+install-agent: $(VENV)  ## Install the agent dependencies (langgraph, anthropic, boto3)
+	$(PIP) install --quiet -e ".[agent,dev]"
+
+test: $(VENV)  ## Run the test suite (no network, no API keys)
+	$(PY) -m pytest
+
+lint: $(VENV)  ## Check formatting and lint
+	$(VENV)/bin/ruff check src tests scripts
+	$(VENV)/bin/ruff format --check src tests scripts
+
+fmt: $(VENV)  ## Fix formatting
+	$(VENV)/bin/ruff format src tests scripts
+	$(VENV)/bin/ruff check --fix src tests scripts
+
+eval: $(VENV)  ## Run the golden set (baseline only)
+	$(PY) scripts/run_evals.py
+
+eval-ablate: $(VENV)  ## Run the golden set plus every ablation variant
+	$(PY) scripts/run_evals.py --ablate
+
+report: $(VENV)  ## Run everything and write the report JSON to reports/
+	$(PY) scripts/run_evals.py --ablate --out reports
+
+clean:  ## Remove the venv and caches
+	rm -rf $(VENV) .pytest_cache
+	find . -type d -name __pycache__ -prune -exec rm -rf {} +

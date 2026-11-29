@@ -1,0 +1,86 @@
+{
+  "_comment": [
+    "The golden set. Every entry is a real regulatory change and the decision a",
+    "human made about it. Grow this from production: when a user corrects the",
+    "agent, that correction becomes a task here. Never write a task to match what",
+    "the agent already does.",
+    "",
+    "`company` is the profile the relevance decision is made against — the same",
+    "change is relevant to one company and noise to another, which is the whole",
+    "difficulty of the product.",
+    "",
+    "These three are placeholders with the right SHAPE so the harness runs today.",
+    "Replace them with real EUR-Lex / BOE entries before quoting any number."
+  ],
+  "version": 1,
+  "tasks": [
+    {
+      "id": "placeholder-001",
+      "tags": ["placeholder", "ai-act"],
+      "input": {
+        "document_id": "PLACEHOLDER-EU-0001",
+        "title": "Placeholder: obligations for providers of general-purpose AI models",
+        "source": "eur-lex",
+        "language": "en",
+        "published": "2026-01-01",
+        "text": "Placeholder text. Replace with the real excerpt.",
+        "company": {
+          "sector": "software",
+          "size": "sme",
+          "country": "ES",
+          "uses_ai": true
+        }
+      },
+      "expected": {
+        "relevant": true,
+        "must_cite": "PLACEHOLDER-EU-0001"
+      },
+      "grader": { "all_of": ["relevance_decision", "cites_sources"] }
+    },
+    {
+      "id": "placeholder-002",
+      "tags": ["placeholder", "out-of-scope"],
+      "input": {
+        "document_id": "PLACEHOLDER-EU-0002",
+        "title": "Placeholder: fishing quotas for the Baltic Sea",
+        "source": "eur-lex",
+        "language": "en",
+        "published": "2026-01-02",
+        "text": "Placeholder text. Replace with the real excerpt.",
+        "company": {
+          "sector": "software",
+          "size": "sme",
+          "country": "ES",
+          "uses_ai": true
+        }
+      },
+      "expected": {
+        "relevant": false
+      },
+      "grader": "relevance_decision"
+    },
+    {
+      "id": "placeholder-003",
+      "tags": ["placeholder", "spanish", "data-protection"],
+      "input": {
+        "document_id": "PLACEHOLDER-BOE-0003",
+        "title": "Placeholder: resolución de la AEPD sobre transferencias internacionales",
+        "source": "boe",
+        "language": "es",
+        "published": "2026-01-03",
+        "text": "Texto de ejemplo. Sustituir por el extracto real.",
+        "company": {
+          "sector": "software",
+          "size": "sme",
+          "country": "ES",
+          "uses_ai": true
+        }
+      },
+      "expected": {
+        "relevant": true,
+        "must_cite": "PLACEHOLDER-BOE-0003"
+      },
+      "grader": { "all_of": ["relevance_decision", "cites_sources"] }
+    }
+  ]
+}
