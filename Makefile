@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-agent test lint fmt crawl crawl-s3 discover label label-stats mcp mcp-http eval eval-ablate report clean
+.PHONY: help install install-agent test lint fmt crawl crawl-s3 discover label label-stats mcp mcp-http agent agent-mock approvals eval eval-ablate report clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -64,3 +64,12 @@ mcp-http: $(VENV)  ## Run the MCP server over streamable HTTP on :8765
 
 crawl-s3: $(VENV)  ## Crawl straight into the S3 bucket named by $REGWATCH_BUCKET
 	$(PY) scripts/crawl.py --days 14 --limit 20 --require-s3
+
+agent: $(VENV)  ## Run the agent over crawled documents and file briefs for approval
+	$(PY) scripts/run_agent.py --limit 5
+
+agent-mock: $(VENV)  ## Same, with no model call and no cost
+	$(PY) scripts/run_agent.py --limit 5 --mock
+
+approvals: $(VENV)  ## Serve the approval queue on http://127.0.0.1:8000
+	$(VENV)/bin/uvicorn regwatch.api.app:app --app-dir src --host 127.0.0.1 --port 8000

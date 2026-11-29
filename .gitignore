@@ -30,3 +30,6 @@ raw/
 !*.tfvars.example
 
 .DS_Store
+
+# Approval queue and traces: local run data, regenerated
+approvals/

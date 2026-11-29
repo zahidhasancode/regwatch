@@ -119,7 +119,7 @@ Kept honest, because the point of this project is that its claims hold up.
 | Human-in-the-loop approval that pauses the graph | **Built** |
 | BOE crawler | Not built |
 | Agent worker Lambda | Not built — needs the API key |
-| Approval interface | Not built |
+| Approval queue — web UI, append-only audit trail | **Built**, 25 tests |
 | Delivery (SES) | Not built |
 | AWS infrastructure (Terraform) | **Deployed** to eu-south-2, smoke-tested |
 | Crawler Lambda, daily at 06:30 Madrid | **Live** — SQS-triggered, 13 tests |
@@ -134,6 +134,8 @@ make discover       # what EUR-Lex published recently (one SPARQL query)
 make crawl          # fetch those documents into the content-addressed raw store
 make label          # label crawled documents into the golden set (offline)
 make label-stats    # golden set progress
+make agent-mock     # run the agent over crawled documents, no model, no cost
+make approvals      # the approval queue on http://127.0.0.1:8000
 make eval           # golden set against the mock agent
 make eval-ablate    # baseline plus every ablation variant
 ```

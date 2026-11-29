@@ -47,3 +47,9 @@ src = ["src", "tests", "evals"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# HTML and CSS templates. Wrapping a stylesheet to satisfy a Python line
+# limit makes it harder to read, not easier, so the limit is lifted here
+# rather than the markup being mangled.
+"src/regwatch/api/app.py" = ["E501"]
