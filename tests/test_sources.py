@@ -403,3 +403,53 @@ def test_metadata_is_refreshed_even_when_the_bytes_are_unchanged(tmp_path):
     # same bytes, but now we have an ETag — it must be persisted
     store.put(FetchedDocument(ref, b"same-bytes", "application/xhtml+xml", etag='"Con-999"'))
     assert store.current_etag("eur-lex", "32026R2593") == '"Con-999"'
+
+
+# ------------------------------------------- article headings across sources
+
+SPANISH_BOE = (
+    "DISPONGO:\n"
+    "Artículo 1. Objeto.\n"
+    "Este real decreto regula la concesión.\n"
+    "Artículo 2. Régimen jurídico aplicable.\n"
+    "Esta subvención se regirá por la Ley 38/2003.\n"
+)
+
+
+def test_boe_headings_are_detected():
+    """BOE writes 'Artículo 1.<em-space>Objeto.' on one line; EUR-Lex puts
+    'Article 1' alone. Requiring end-of-line after the number found zero BOE
+    articles and silently produced document-level citations instead."""
+    chunks = chunk_by_article(SPANISH_BOE, doc_id="BOE-A-1")
+    headings = [c.heading for c in chunks if c.heading != "Preamble"]
+    assert len(headings) == 2
+    assert headings[0].startswith("Artículo 1")
+    assert "Objeto" in headings[0], "the article title belongs in the citation"
+
+    art1 = next(c for c in chunks if c.heading.startswith("Artículo 1"))
+    assert "concesión" in art1.text
+    assert "38/2003" not in art1.text, "articles must not bleed into each other"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Article 5 of Regulation (EC) No 1907/2006 shall be amended as follows:",
+        "see Article 7 below",
+        "Artículo 2 del Reglamento establece que",
+    ],
+)
+def test_prose_mentioning_an_article_is_not_a_heading(line):
+    """Loosening the pattern for BOE must not promote body text into headings."""
+    from regwatch.sources.extract import ARTICLE_RE
+
+    assert ARTICLE_RE.match(line) is None
+
+
+@pytest.mark.parametrize(
+    "line", ["Article 1", "Artículo 1. Objeto.", "Artículo 3.", "Article 5a"]
+)
+def test_real_headings_match(line):
+    from regwatch.sources.extract import ARTICLE_RE
+
+    assert ARTICLE_RE.match(line) is not None

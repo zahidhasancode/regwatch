@@ -117,7 +117,7 @@ Kept honest, because the point of this project is that its claims hold up.
 | Agent graph — triage, retrieve, assess, draft, cite-check, repair | **Built**, 34 tests |
 | Multi-agent: router, 4 domain specialists in parallel, aggregator, critic | **Built** |
 | Human-in-the-loop approval that pauses the graph | **Built** |
-| BOE crawler | Not built |
+| BOE crawler (Spanish sources) | **Built**, 14 tests, verified against the live API |
 | Agent worker Lambda | Not built — needs the API key |
 | Approval queue — web UI, append-only audit trail | **Built**, 25 tests |
 | Delivery (SES) | Not built |
@@ -132,6 +132,7 @@ make install        # venv + dependencies
 make test           # the full suite, no network or API keys needed
 make discover       # what EUR-Lex published recently (one SPARQL query)
 make crawl          # fetch those documents into the content-addressed raw store
+python scripts/crawl.py --source boe --days 3   # Spanish sources
 make label          # label crawled documents into the golden set (offline)
 make label-stats    # golden set progress
 make agent-mock     # run the agent over crawled documents, no model, no cost
@@ -171,6 +172,25 @@ document can contain text that looks like a command.
 
 Written against MCP Python SDK **2.3** — `FastMCP` was renamed to `MCPServer`
 in v2, so v1 examples will not run.
+
+### Notes from working against the BOE
+
+- The open-data API is `GET /datosabiertos/api/boe/sumario/YYYYMMDD`, one call
+  per published day, and the nesting is irregular: `departamento`, `epigrafe`
+  and `item` are each sometimes an object and sometimes a list. Everything is
+  normalised on the way through rather than indexed into.
+- **No ETag and no Last-Modified**, unlike EUR-Lex, so conditional fetching is
+  not available here. Change detection still works on the content hash, but the
+  saving is in processing rather than transfer.
+- Weekends and holidays return 404. That is a normal absence, not a fault, and
+  must not abort a multi-day crawl.
+- Only sections **I** (general provisions) and **III** (other provisions) carry
+  obligations. II is appointments and examinations and V is tenders; including
+  them would roughly quadruple the volume with material no brief would cite.
+- Article headings differ by source: EUR-Lex writes `Article 1` alone on a
+  line, the BOE writes `Artículo 1.<em-space>Objeto.` with the title on the
+  same line. Requiring end-of-line after the number found **zero** BOE articles
+  and silently produced document-level citations instead of article-level ones.
 
 ### Notes from working against EUR-Lex
 

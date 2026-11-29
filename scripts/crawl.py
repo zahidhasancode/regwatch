@@ -26,6 +26,7 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(ROOT / ".env")
 
 from regwatch.sources.base import RawStore  # noqa: E402
+from regwatch.sources.boe import BoeSource  # noqa: E402
 from regwatch.sources.eurlex import EurLexSource  # noqa: E402
 from regwatch.sources.extract import chunk_by_article, to_text  # noqa: E402
 from regwatch.sources.s3store import S3RawStore  # noqa: E402
@@ -37,7 +38,13 @@ def main() -> int:
     )
     ap.add_argument("--days", type=int, default=3, help="how far back to look")
     ap.add_argument("--limit", type=int, default=10, help="max documents to fetch")
-    ap.add_argument("--language", default="eng", help="ISO 639-3 code: eng, spa")
+    ap.add_argument(
+        "--source",
+        default="eur-lex",
+        choices=["eur-lex", "boe"],
+        help="which source to crawl",
+    )
+    ap.add_argument("--language", default=None, help="ISO 639-3 code; defaults per source")
     ap.add_argument("--raw", default="raw", help="raw store directory")
     ap.add_argument(
         "--s3",
@@ -88,8 +95,15 @@ def main() -> int:
         where = str(Path(args.raw).resolve())
     print(f"Storing in: {where}")
 
-    print(f"Discovering EUR-Lex documents, {since} to {until} ({args.language})...")
-    with EurLexSource(language=args.language, limit=max(args.limit, 50)) as src:
+    if args.source == "boe":
+        language = args.language or "spa"
+        source = BoeSource(language=language)
+    else:
+        language = args.language or "eng"
+        source = EurLexSource(language=language, limit=max(args.limit, 50))
+
+    print(f"Discovering {args.source} documents, {since} to {until} ({language})...")
+    with source as src:
         refs = list(src.discover(since, until))
         print(f"  {len(refs)} documents in window\n")
 

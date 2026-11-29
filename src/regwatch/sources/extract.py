@@ -75,9 +75,19 @@ def to_text(html: str | bytes, *, encoding: str = "utf-8") -> str:
     return text.strip()
 
 
-# "Article 5", "Article 5a", and the Spanish "Artículo 5".
+# Article headings, across the conventions the sources actually use:
+#
+#   EUR-Lex   "Article 5"                        — alone on its line
+#   BOE       "Artículo 5.\u2003Objeto."          — number, period, em-space, title
+#
+# The separator matters. Requiring end-of-line after the number missed every
+# BOE heading; allowing any trailing text would promote body lines like
+# "Article 5 of Regulation (EC) No 1907/2006 shall be amended" into headings.
+# So after the number there must be either the end of the line, or a period or
+# colon, or an em-space or tab — never a plain space followed by prose.
 ARTICLE_RE = re.compile(
-    r"^\s*(?:Article|Artículo|Articolo|Artikel)\s+(\d+[a-z]?)\s*$",
+    r"^[ \t]*(?:Article|Artículo|Articolo|Artikel)\s+(\d+[a-z]?)"
+    r"(?:[ \t]*[.:]?[ \t]*|[.:]?[\u2003\t][^\n]{0,90})[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
