@@ -132,7 +132,7 @@ make install        # venv + dependencies
 make test           # the full suite, no network or API keys needed
 make discover       # what EUR-Lex published recently (one SPARQL query)
 make crawl          # fetch those documents into the content-addressed raw store
-python scripts/crawl.py --source boe --days 3   # Spanish sources
+make crawl-boe      # Spanish sources (BOE)
 make label          # label crawled documents into the golden set (offline)
 make label-stats    # golden set progress
 make agent-mock     # run the agent over crawled documents, no model, no cost
@@ -162,7 +162,7 @@ The corpus is exposed as six read-only MCP tools — `search_regulations`,
 }
 ```
 
-Or over HTTP: `python -m regwatch.mcp.server --http --port 8765`.
+Or over HTTP: `make mcp-http`.
 
 Every tool reads; none crawls, writes or sends. A tool layer that cannot mutate
 anything cannot be talked into mutating something, and a test asserts that no
