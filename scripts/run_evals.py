@@ -24,11 +24,14 @@ from regwatch.evals.harness import Report, gate, load_tasks, run_suite  # noqa: 
 from regwatch.evals.mock_agent import make_mock_agent  # noqa: E402
 from regwatch.metrics import compare  # noqa: E402
 
-# Each ablation turns exactly one thing off, so the delta has one cause.
+# Each ablation changes exactly one thing, so each delta has one cause. The
+# accuracy figures here are the HYPOTHESIS the mock encodes, not a measurement:
+# a cheaper drafting model is assumed to lose accuracy, a larger triage model to
+# gain a little. Replace these with the real agent and the numbers become real.
 ABLATIONS = {
     "no-self-correction": dict(self_correct=False),
-    "haiku-draft": dict(draft_model="haiku"),
-    "sonnet-triage": dict(triage_model="sonnet"),
+    "haiku-draft": dict(draft_model="haiku", accuracy=0.65),
+    "sonnet-triage": dict(triage_model="sonnet", accuracy=0.85),
 }
 
 

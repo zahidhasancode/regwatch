@@ -18,8 +18,13 @@ from ..telemetry import Recorder, StepKind
 
 
 def _stable_unit(*parts: str) -> float:
-    """A stable pseudo-random number in [0, 1) from the inputs, so the same task
-    under the same variant always behaves the same way."""
+    """A stable pseudo-random number in [0, 1) from the inputs.
+
+    Deliberately NOT keyed on the variant: every variant must face the same roll
+    for the same task, so the only thing that differs between two runs of the
+    suite is the policy being ablated. Keying on the variant gave each variant
+    its own private luck and made the comparison meaningless.
+    """
     digest = hashlib.sha256("|".join(parts).encode()).digest()
     return int.from_bytes(digest[:8], "big") / 2**64
 
@@ -38,27 +43,31 @@ def make_mock_agent(
 
     def agent(task_input: dict[str, Any], rec: Recorder) -> dict[str, Any]:
         doc_id = str(task_input.get("document_id", "unknown"))
-        roll = _stable_unit(variant, doc_id)
+        roll = _stable_unit(doc_id)
 
         with rec.step("triage", StepKind.LLM, model=triage_model) as st:
             if work_ms:
                 time.sleep(work_ms / 1000.0)
             st.usage(tokens_in=1200, tokens_out=40)
-            st.note(doc_id=doc_id)
+            st.note(doc_id=doc_id, variant=variant)
 
         with rec.step("retrieve", StepKind.RETRIEVAL) as st:
             st.note(hits=3)
 
         correct = roll < accuracy
 
+        # The draft always happens.
+        with rec.step("draft", StepKind.LLM, model=draft_model) as st:
+            st.usage(tokens_in=2400, tokens_out=300)
+
         if not correct and self_correct:
-            # A second pass recovers some of the errors, at the cost of a retry.
-            with rec.step("draft", StepKind.LLM, model=draft_model, attempt=2) as st:
-                st.usage(tokens_in=2400, tokens_out=300)
-            correct = _stable_unit(variant, doc_id, "retry") < 0.5
-        else:
-            with rec.step("draft", StepKind.LLM, model=draft_model) as st:
-                st.usage(tokens_in=2400, tokens_out=300)
+            # Self-correction is a SECOND call on top of the draft, so it has to
+            # cost extra. Modelling it as a replacement made the repair loop look
+            # free, which is exactly the kind of flattering error this harness
+            # exists to catch.
+            with rec.step("repair", StepKind.LLM, model=draft_model, attempt=2) as st:
+                st.usage(tokens_in=2800, tokens_out=300)
+            correct = _stable_unit(doc_id, "retry") < 0.5
 
         truth = bool(task_input.get("company", {}).get("uses_ai", True))
         expected_relevant = "fishing" not in str(task_input.get("title", "")).lower() and truth

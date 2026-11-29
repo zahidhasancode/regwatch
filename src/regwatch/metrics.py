@@ -64,8 +64,10 @@ class Summary:
             "variant": self.variant,
             "n": self.n,
             "success_rate": round(self.success_rate, 4),
-            "latency_p50_ms": round(self.latency_p50_ms, 1),
-            "latency_p95_ms": round(self.latency_p95_ms, 1),
+            # 2dp so sub-millisecond runs (the mock, and cached paths) do not
+            # all display as 0.0 and look broken.
+            "latency_p50_ms": round(self.latency_p50_ms, 2),
+            "latency_p95_ms": round(self.latency_p95_ms, 2),
             "cost_mean_usd": round(self.cost_mean_usd, 6),
             "cost_total_usd": round(self.cost_total_usd, 4),
             "steps_mean": round(self.steps_mean, 2),
