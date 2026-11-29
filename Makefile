@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-agent test lint fmt crawl discover label label-stats mcp mcp-http eval eval-ablate report clean
+.PHONY: help install install-agent test lint fmt crawl crawl-s3 discover label label-stats mcp mcp-http eval eval-ablate report clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -61,3 +61,6 @@ mcp: $(VENV)  ## Run the MCP server over stdio (for Claude Desktop)
 
 mcp-http: $(VENV)  ## Run the MCP server over streamable HTTP on :8765
 	$(PY) -m regwatch.mcp.server --raw raw --http --port 8765
+
+crawl-s3: $(VENV)  ## Crawl straight into the S3 bucket named by $REGWATCH_BUCKET
+	$(PY) scripts/crawl.py --days 14 --limit 20

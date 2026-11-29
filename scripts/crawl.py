@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from regwatch.sources.base import RawStore  # noqa: E402
 from regwatch.sources.eurlex import EurLexSource  # noqa: E402
 from regwatch.sources.extract import chunk_by_article, to_text  # noqa: E402
+from regwatch.sources.s3store import S3RawStore  # noqa: E402
 
 
 def main() -> int:
@@ -32,6 +34,17 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=10, help="max documents to fetch")
     ap.add_argument("--language", default="eng", help="ISO 639-3 code: eng, spa")
     ap.add_argument("--raw", default="raw", help="raw store directory")
+    ap.add_argument(
+        "--s3",
+        metavar="BUCKET",
+        default=os.environ.get("REGWATCH_BUCKET"),
+        help="store in this S3 bucket instead of on disk (default: $REGWATCH_BUCKET)",
+    )
+    ap.add_argument(
+        "--local",
+        action="store_true",
+        help="force the local store even when $REGWATCH_BUCKET is set",
+    )
     ap.add_argument("--discover-only", action="store_true")
     ap.add_argument("--show", action="store_true", help="print the first chunks of each document")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -44,7 +57,13 @@ def main() -> int:
 
     until = date.today()
     since = until - timedelta(days=args.days)
-    store = RawStore(args.raw)
+
+    if args.s3 and not args.local:
+        store = S3RawStore(bucket=args.s3)
+        where = f"s3://{args.s3}/raw"
+    else:
+        store = RawStore(args.raw)
+        where = str(Path(args.raw).resolve())
 
     print(f"Discovering EUR-Lex documents, {since} to {until} ({args.language})...")
     with EurLexSource(language=args.language, limit=max(args.limit, 50)) as src:
@@ -90,7 +109,7 @@ def main() -> int:
             f"\nfetched {fetched}  changed {changed_n}  unchanged {skipped}  "
             f"failed {failed}  {total_bytes:,} bytes"
         )
-        print(f"raw store: {Path(args.raw).resolve()}")
+        print(f"raw store: {where}")
     return 0
 
 

@@ -101,7 +101,8 @@ Kept honest, because the point of this project is that its claims hold up.
 | Human-in-the-loop approval that pauses the graph | **Built** |
 | BOE crawler | Not built |
 | Delivery (SES) | Not built |
-| AWS infrastructure (Terraform) | **Written and validated**, not applied — see [infra/README.md](infra/README.md) |
+| AWS infrastructure (Terraform) | **Deployed** to eu-south-2 — 20 resources, smoke-tested |
+| S3 raw store, same key layout as local | **Built**, 11 tests, crawling into the bucket |
 | Lambda handlers and deployment packaging | Not built |
 
 ## Running it
