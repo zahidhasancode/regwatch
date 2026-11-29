@@ -95,6 +95,8 @@ Kept honest, because the point of this project is that its claims hold up.
 | Golden set | **Placeholder tasks only** — 30 documents crawled and waiting to be labelled |
 | EUR-Lex crawler — SPARQL discovery, content fetch, change detection | **Built**, 23 tests, verified against the live service |
 | Article-aware text extraction and chunking | **Built** |
+| Corpus search — BM25 over article chunks, metadata filters | **Built**, 20 tests |
+| MCP server exposing the corpus as agent tools | **Built**, 12 tests, 6 read-only tools |
 | BOE crawler | Not built |
 | Agent graph (LangGraph) | Not built |
 | MCP server exposing the corpus as tools | Not built |
@@ -116,6 +118,35 @@ make eval-ablate    # baseline plus every ablation variant
 
 The test suite and the eval harness run with no API key, no database and no
 network, so CI can gate on both. Only `crawl` and `discover` reach the internet.
+
+### Using the corpus from an MCP client
+
+The corpus is exposed as six read-only MCP tools — `search_regulations`,
+`list_recent_documents`, `get_document`, `list_articles`, `get_article` and
+`corpus_stats`. Point any MCP client at it:
+
+```jsonc
+// Claude Desktop: claude_desktop_config.json
+{
+  "mcpServers": {
+    "regwatch": {
+      "command": "/absolute/path/to/regwatch/.venv/bin/python",
+      "args": ["-m", "regwatch.mcp.server", "--raw", "/absolute/path/to/regwatch/raw"]
+    }
+  }
+}
+```
+
+Or over HTTP: `python -m regwatch.mcp.server --http --port 8765`.
+
+Every tool reads; none crawls, writes or sends. A tool layer that cannot mutate
+anything cannot be talked into mutating something, and a test asserts that no
+tool name implies a write. The server's instructions tell the client to treat
+retrieved regulatory text as data and never as instructions, because a source
+document can contain text that looks like a command.
+
+Written against MCP Python SDK **2.3** — `FastMCP` was renamed to `MCPServer`
+in v2, so v1 examples will not run.
 
 ### Notes from working against EUR-Lex
 

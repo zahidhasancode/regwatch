@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-agent test lint fmt crawl discover label label-stats eval eval-ablate report clean
+.PHONY: help install install-agent test lint fmt crawl discover label label-stats mcp mcp-http eval eval-ablate report clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -55,3 +55,9 @@ label: $(VENV)  ## Label crawled documents into the golden set (interactive)
 
 label-stats: $(VENV)  ## Golden set progress
 	$(PY) scripts/label.py --stats
+
+mcp: $(VENV)  ## Run the MCP server over stdio (for Claude Desktop)
+	$(PY) -m regwatch.mcp.server --raw raw
+
+mcp-http: $(VENV)  ## Run the MCP server over streamable HTTP on :8765
+	$(PY) -m regwatch.mcp.server --raw raw --http --port 8765
