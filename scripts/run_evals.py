@@ -45,8 +45,16 @@ def build_agent(kind: str, variant: str, **overrides):
 
 
 def print_table(reports: list[Report]) -> None:
-    cols = ["variant", "n", "success_rate", "latency_p50_ms", "latency_p95_ms",
-            "cost_mean_usd", "steps_mean", "retries_total"]
+    cols = [
+        "variant",
+        "n",
+        "success_rate",
+        "latency_p50_ms",
+        "latency_p95_ms",
+        "cost_mean_usd",
+        "steps_mean",
+        "retries_total",
+    ]
     rows = [r.summary.as_row() for r in reports]
     widths = {c: max(len(c), *(len(f"{row[c]}") for row in rows)) for c in cols}
 
@@ -83,15 +91,24 @@ def print_failures(report: Report) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--golden", default="evals/golden/relevance.json")
     ap.add_argument("--agent", default="mock", choices=["mock", "real"])
     ap.add_argument("--ablate", action="store_true", help="also run every ablation variant")
-    ap.add_argument("--gate", type=float, metavar="RATE",
-                    help="exit non-zero if baseline success rate is below RATE")
-    ap.add_argument("--max-cost", type=float, metavar="USD",
-                    help="exit non-zero if mean cost per task exceeds USD")
+    ap.add_argument(
+        "--gate",
+        type=float,
+        metavar="RATE",
+        help="exit non-zero if baseline success rate is below RATE",
+    )
+    ap.add_argument(
+        "--max-cost",
+        type=float,
+        metavar="USD",
+        help="exit non-zero if mean cost per task exceeds USD",
+    )
     ap.add_argument("--out", metavar="DIR", help="write the report JSON here")
     args = ap.parse_args()
 
@@ -138,9 +155,11 @@ def main() -> int:
         print(f"Wrote {path}")
 
     if args.gate is not None or args.max_cost is not None:
-        gate(baseline,
-             min_success_rate=args.gate if args.gate is not None else 0.0,
-             max_cost_usd=args.max_cost)
+        gate(
+            baseline,
+            min_success_rate=args.gate if args.gate is not None else 0.0,
+            max_cost_usd=args.max_cost,
+        )
         print("Eval gate passed.")
 
     return 0

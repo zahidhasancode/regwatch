@@ -127,9 +127,7 @@ class Recorder:
         return run
 
     @contextmanager
-    def run(
-        self, task_id: str, *, variant: str = "baseline", **meta: Any
-    ) -> Iterator[RunRecord]:
+    def run(self, task_id: str, *, variant: str = "baseline", **meta: Any) -> Iterator[RunRecord]:
         record = RunRecord(task_id=task_id, variant=variant, meta=dict(meta))
         token = _current.set(record)
         try:
@@ -153,9 +151,7 @@ class Recorder:
         attempt: int = 1,
         **meta: Any,
     ) -> Iterator[_StepHandle]:
-        record = StepRecord(
-            name=name, kind=kind, model=model, attempt=attempt, meta=dict(meta)
-        )
+        record = StepRecord(name=name, kind=kind, model=model, attempt=attempt, meta=dict(meta))
         run = self.current
         run.steps.append(record)
         try:

@@ -151,8 +151,7 @@ def gate(report: Report, *, min_success_rate: float, max_cost_usd: float | None 
     problems = []
     if report.summary.success_rate < min_success_rate:
         problems.append(
-            f"success rate {report.summary.success_rate:.1%} "
-            f"below gate {min_success_rate:.1%}"
+            f"success rate {report.summary.success_rate:.1%} below gate {min_success_rate:.1%}"
         )
     if max_cost_usd is not None and report.summary.cost_mean_usd > max_cost_usd:
         problems.append(

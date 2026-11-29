@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install test lint fmt eval eval-ablate report clean
+.PHONY: help install install-agent test lint fmt crawl discover eval eval-ablate report clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -30,6 +30,12 @@ lint: $(VENV)  ## Check formatting and lint
 fmt: $(VENV)  ## Fix formatting
 	$(VENV)/bin/ruff format src tests scripts
 	$(VENV)/bin/ruff check --fix src tests scripts
+
+crawl: $(VENV)  ## Crawl EUR-Lex into the raw store (last 10 days, 10 documents)
+	$(PY) scripts/crawl.py --days 10 --limit 10
+
+discover: $(VENV)  ## List what EUR-Lex published recently, without fetching
+	$(PY) scripts/crawl.py --days 10 --discover-only --limit 40
 
 eval: $(VENV)  ## Run the golden set (baseline only)
 	$(PY) scripts/run_evals.py

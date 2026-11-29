@@ -49,7 +49,7 @@ def test_variants_are_comparable():
     )
 
     deltas = {d.metric: d for d in compare(base.summary, worse.summary)}
-    assert deltas["success_rate"].absolute < 0          # cheaper variant is worse
+    assert deltas["success_rate"].absolute < 0  # cheaper variant is worse
     assert deltas["cost_mean_usd"].variant < deltas["cost_mean_usd"].baseline
 
 

@@ -120,9 +120,9 @@ REGISTRY: dict[str, Callable[..., Grader]] = {
 def build(spec: dict[str, Any] | str) -> Grader:
     """Build a grader from its golden-set spec.
 
-        "relevance_decision"
-        {"name": "cites_sources", "args": {"min_citations": 2}}
-        {"all_of": ["relevance_decision", "cites_sources"]}
+    "relevance_decision"
+    {"name": "cites_sources", "args": {"min_citations": 2}}
+    {"all_of": ["relevance_decision", "cites_sources"]}
     """
     if isinstance(spec, str):
         return REGISTRY[spec]()

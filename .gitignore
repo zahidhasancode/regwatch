@@ -18,6 +18,10 @@ runs/
 reports/*.json
 !reports/.gitkeep
 
+# Crawled documents. Refetchable, large, and third-party content — the store is
+# content-addressed so nothing is lost by not committing it.
+raw/
+
 # Terraform
 .terraform/
 *.tfstate

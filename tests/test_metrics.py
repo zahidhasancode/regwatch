@@ -10,9 +10,7 @@ from regwatch.metrics import (
 
 
 def mk(task_id, passed, latency, cost, **kw):
-    return Outcome(
-        task_id=task_id, passed=passed, latency_ms=latency, cost_usd=cost, **kw
-    )
+    return Outcome(task_id=task_id, passed=passed, latency_ms=latency, cost_usd=cost, **kw)
 
 
 def test_percentile_interpolates():
@@ -65,9 +63,7 @@ def test_step_breakdowns_are_summed_across_runs():
 
 def test_compare_reads_as_an_ablation():
     base = summarise([mk("a", True, 100, 0.10), mk("b", True, 100, 0.10)], variant="baseline")
-    variant = summarise(
-        [mk("a", True, 50, 0.01), mk("b", False, 50, 0.01)], variant="haiku-triage"
-    )
+    variant = summarise([mk("a", True, 50, 0.01), mk("b", False, 50, 0.01)], variant="haiku-triage")
 
     deltas = {d.metric: d for d in compare(base, variant)}
 

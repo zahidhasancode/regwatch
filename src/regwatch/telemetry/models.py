@@ -36,7 +36,7 @@ class StepKind(StrEnum):
 class Status(StrEnum):
     OK = "ok"
     FAILED = "failed"
-    REJECTED = "rejected"      # a guardrail stopped it — not a crash
+    REJECTED = "rejected"  # a guardrail stopped it — not a crash
     AWAITING_APPROVAL = "awaiting_approval"
 
 
@@ -64,12 +64,7 @@ class StepRecord:
 
     @property
     def tokens_total(self) -> int:
-        return (
-            self.tokens_in
-            + self.tokens_out
-            + self.cache_write_tokens
-            + self.cache_read_tokens
-        )
+        return self.tokens_in + self.tokens_out + self.cache_write_tokens + self.cache_read_tokens
 
 
 @dataclass

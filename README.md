@@ -92,7 +92,9 @@ Kept honest, because the point of this project is that its claims hold up.
 | Metrics — success rate, p50/p95, cost, ablation comparison | **Built**, 13 tests |
 | Eval harness — golden set, graders, failure taxonomy, CI gate | **Built**, runs against a mock agent |
 | Golden set | **Placeholder tasks only** — real entries pending |
-| Source crawlers (EUR-Lex, BOE) | Not built |
+| EUR-Lex crawler — SPARQL discovery, content fetch, change detection | **Built**, 23 tests, verified against the live service |
+| Article-aware text extraction and chunking | **Built** |
+| BOE crawler | Not built |
 | Agent graph (LangGraph) | Not built |
 | MCP server exposing the corpus as tools | Not built |
 | Approval flow and delivery | Not built |
@@ -103,11 +105,30 @@ Kept honest, because the point of this project is that its claims hold up.
 ```bash
 make install        # venv + dependencies
 make test           # the full suite, no network or API keys needed
+make discover       # what EUR-Lex published recently (one SPARQL query)
+make crawl          # fetch those documents into the content-addressed raw store
 make eval           # golden set against the mock agent
 make eval-ablate    # baseline plus every ablation variant
 ```
 
-The eval harness runs with no API key, no database and no network, so CI can gate on it.
+The test suite and the eval harness run with no API key, no database and no
+network, so CI can gate on both. Only `crawl` and `discover` reach the internet.
+
+### Notes from working against EUR-Lex
+
+Recorded because each one cost real time to find:
+
+- Content negotiation serves `application/xhtml+xml` and `application/pdf`.
+  **`text/html`, `text/plain` and `application/xml` all return 404**, with
+  "does not hold a content datastream of the requested type".
+- `Accept-Language` wants a **three-letter** code — `eng`, not `en`.
+- `cdm:work_date_document` on a *consolidated* text is the date the
+  consolidation takes effect, which is frequently in the future. An unfiltered
+  date query returns documents dated 2028 and 2029. Consolidated CELEX ids start
+  with `0`, so new legislation is matched with `^3[0-9]{4}[RLD][0-9]+$`.
+- Document date is not the Official Journal publication date, so crawl windows
+  must overlap. Re-crawling is free: the store is content-addressed, so an
+  unchanged document is recognised and nothing downstream re-runs.
 
 ## Evaluation
 
