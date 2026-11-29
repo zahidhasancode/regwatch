@@ -22,10 +22,10 @@ aws sts get-caller-identity --profile regwatch-personal   # check the account id
 | S3 bucket, versioned, IA after 30 days | Raw documents: fetch once, keep forever | cents |
 | SQS queue + dead-letter queue | A regulator's 500 must not lose a document | free tier |
 | SSM SecureString parameter | API key. Parameter Store is free; Secrets Manager is ~$0.40/secret/month | free |
-| EventBridge schedule | Hourly crawl | free |
+| EventBridge schedule | Daily crawl, **disabled** until the Lambda handlers exist | free |
 | IAM role, least privilege | Scoped to this project's own ARNs | free |
 | CloudWatch log groups, 14-day retention | Retention set explicitly — unset means forever, and forever costs | cents |
-| AWS Budget, 50% actual + 100% forecast | Fires *before* the money is spent | free |
+| AWS Budget $10, 30% actual + 100% forecast | Fires *before* the money is spent | free |
 | SNS topic + 2 alarms | DLQ not empty; queue older than 30 minutes | free tier |
 
 No database yet. Postgres is the one genuinely expensive piece (~€12–15/month
@@ -33,8 +33,26 @@ even at `t4g.micro`), and there is nothing to keep in it until approvals and
 subscribers exist. The raw store is S3 and the search index is rebuilt in
 process. Adding it later is a change to this file, not a migration.
 
-Expected run cost is **a few euros a month plus model tokens**, which is why
-the budget is set at $40 rather than something that would mask a runaway.
+## What this actually costs
+
+Measured, not estimated: **month-to-date AWS spend on this project is $0.00.**
+S3 holds 2.9 MB, which is about $0.00007 a month. SQS, EventBridge, SNS,
+Budgets and Lambda all sit inside the free tier at this volume.
+
+The only real cost is model tokens, and it is set by how many documents are
+triaged:
+
+| Setup | Documents/month | Cost/month |
+|---|---|---|
+| Daily crawl, 1-day window (~13/day) | ~400 | **~$1.35** |
+| Daily crawl, 14-day window (~50/day) | ~1,500 | ~$5.00 |
+
+Triage is the lever: a cheap model reads every document at roughly $0.0014
+each, and only what survives reaches the expensive one. The first row is the
+intended configuration.
+
+The budget is $10 with an alert at 30%, so a warning arrives at $3 — already
+more than this should ever cost.
 
 ## Deploying
 

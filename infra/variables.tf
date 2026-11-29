@@ -36,9 +36,25 @@ variable "name_prefix" {
 # ----------------------------------------------------------------- behaviour
 
 variable "crawl_schedule" {
-  description = "EventBridge schedule for the crawler. Hourly is well inside what the Publications Office tolerates; the crawl is cheap because unchanged documents are detected by hash."
+  description = <<-EOT
+    When the crawler runs. Daily, not hourly: the Official Journal publishes
+    once a day, so 24 crawls bought nothing and cost 24x the invocations.
+    06:30 Madrid puts documents in the store before anyone reads a brief.
+  EOT
   type        = string
-  default     = "rate(1 hour)"
+  default     = "cron(30 6 * * ? *)"
+}
+
+variable "schedule_enabled" {
+  description = <<-EOT
+    Whether the crawl schedule is live.
+
+    Off by default. A schedule with no consumer fills the queue with messages
+    nobody reads and trips the queue-age alarm, which is noise and a small
+    standing cost for no benefit. Turn it on with the Lambda handlers.
+  EOT
+  type        = bool
+  default     = false
 }
 
 variable "crawl_days" {
@@ -68,9 +84,13 @@ variable "lambda_timeout_s" {
 # -------------------------------------------------------------- cost control
 
 variable "monthly_budget_usd" {
-  description = "Hard monthly budget. Alerts fire well below it; this exists so a runaway loop cannot produce a surprise bill."
+  description = <<-EOT
+    Monthly budget ceiling. Set low on purpose: this project is meant to run
+    for a euro or two a month, so a $10 cap means an alert arrives while the
+    bill is still trivial rather than after it is not.
+  EOT
   type        = number
-  default     = 40
+  default     = 10
 }
 
 variable "budget_alert_email" {

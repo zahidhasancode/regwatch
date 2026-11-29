@@ -213,6 +213,7 @@ resource "aws_iam_role_policy" "scheduler" {
 
 resource "aws_scheduler_schedule" "crawl" {
   name                         = "${local.name}-crawl"
+  state                        = var.schedule_enabled ? "ENABLED" : "DISABLED"
   schedule_expression          = var.crawl_schedule
   schedule_expression_timezone = "Europe/Madrid"
 
@@ -248,10 +249,11 @@ resource "aws_budgets_budget" "monthly" {
     values = ["user:CostCentre$regwatch"]
   }
 
-  # 50% of actual: early warning while there is still time to act.
+  # 30% of actual: at a $10 cap that is $3, which is already more than this
+  # project should ever cost in a month.
   notification {
     comparison_operator        = "GREATER_THAN"
-    threshold                  = 50
+    threshold                  = 30
     threshold_type             = "PERCENTAGE"
     notification_type          = "ACTUAL"
     subscriber_email_addresses = [var.budget_alert_email]
