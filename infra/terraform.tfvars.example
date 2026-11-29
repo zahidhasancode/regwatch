@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+
+# REQUIRED, and no default on purpose: a stray apply must not land in whichever
+# account happens to be configured. This must be YOUR OWN AWS account.
+aws_profile = "regwatch-personal"
+
+region             = "eu-south-2" # Spain, keeps EU regulatory data in the EU
+environment        = "dev"
+budget_alert_email = "you@example.com"
+monthly_budget_usd = 40

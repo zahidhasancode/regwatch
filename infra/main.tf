@@ -1,0 +1,313 @@
+locals {
+  name = "${var.name_prefix}-${var.environment}"
+}
+
+data "aws_caller_identity" "current" {}
+
+# ---------------------------------------------------------------- raw store
+# Fetch once, keep forever. Crawling is the slow, rate-limited, unreliable step,
+# so the bytes are kept and every later stage re-runs against them for free.
+
+resource "aws_s3_bucket" "raw" {
+  bucket = "${local.name}-raw-${data.aws_caller_identity.current.account_id}"
+}
+
+resource "aws_s3_bucket_public_access_block" "raw" {
+  bucket                  = aws_s3_bucket.raw.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_versioning" "raw" {
+  bucket = aws_s3_bucket.raw.id
+  versioning_configuration {
+    # Objects are content-addressed, so versioning is belt and braces against
+    # an accidental overwrite rather than the mechanism for keeping history.
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "raw" {
+  bucket = aws_s3_bucket.raw.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "raw" {
+  bucket     = aws_s3_bucket.raw.id
+  depends_on = [aws_s3_bucket_versioning.raw]
+
+  rule {
+    id     = "archive-raw"
+    status = "Enabled"
+    filter {}
+
+    transition {
+      days          = var.raw_ia_transition_days
+      storage_class = "STANDARD_IA"
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 90
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
+# ------------------------------------------------------------------- queues
+# A regulator returning a 500 must not lose the document: failures land in the
+# dead-letter queue, get inspected, and are replayed from the runbook.
+
+resource "aws_sqs_queue" "dlq" {
+  name                      = "${local.name}-dlq"
+  message_retention_seconds = 1209600 # 14 days, the maximum
+  sqs_managed_sse_enabled   = true
+}
+
+resource "aws_sqs_queue" "work" {
+  name                       = "${local.name}-work"
+  visibility_timeout_seconds = var.lambda_timeout_s * 6 # AWS guidance: ≥ 6× the function timeout
+  message_retention_seconds  = 345600                   # 4 days
+  sqs_managed_sse_enabled    = true
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dlq.arn
+    maxReceiveCount     = 3
+  })
+}
+
+# ------------------------------------------------------------------ secrets
+# Parameter Store rather than Secrets Manager: standard parameters are free,
+# Secrets Manager is about $0.40 per secret per month. At this scale that
+# difference is a meaningful share of the bill, and rotation is not needed yet.
+
+resource "aws_ssm_parameter" "anthropic_api_key" {
+  name        = "/${local.name}/anthropic_api_key"
+  description = "Anthropic API key. Set the value outside Terraform so it never enters state."
+  type        = "SecureString"
+  value       = "PLACEHOLDER-SET-ME-WITH-THE-CLI"
+
+  lifecycle {
+    # Terraform state is not a secret store. The real value is written with
+    # `aws ssm put-parameter --overwrite`, and Terraform never sees it again.
+    ignore_changes = [value]
+  }
+}
+
+# ---------------------------------------------------------------------- IAM
+
+data "aws_iam_policy_document" "lambda_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "lambda" {
+  name               = "${local.name}-lambda"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+data "aws_iam_policy_document" "lambda" {
+  # Scoped to this project's own resources. No wildcards on resource ARNs: an
+  # agent runtime with s3:* on every bucket is an incident waiting to happen.
+  statement {
+    sid       = "RawStoreReadWrite"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
+    resources = [aws_s3_bucket.raw.arn, "${aws_s3_bucket.raw.arn}/*"]
+  }
+
+  statement {
+    sid = "WorkQueue"
+    actions = [
+      "sqs:SendMessage", "sqs:ReceiveMessage",
+      "sqs:DeleteMessage", "sqs:GetQueueAttributes",
+    ]
+    resources = [aws_sqs_queue.work.arn, aws_sqs_queue.dlq.arn]
+  }
+
+  statement {
+    sid       = "ReadOwnSecrets"
+    actions   = ["ssm:GetParameter", "ssm:GetParameters"]
+    resources = [aws_ssm_parameter.anthropic_api_key.arn]
+  }
+
+  statement {
+    sid = "InvokeModels"
+    actions = [
+      "bedrock:InvokeModel",
+      "bedrock:InvokeModelWithResponseStream",
+    ]
+    # Bedrock model ids are regional and not account-scoped, so this cannot be
+    # narrowed to an ARN of ours; it is narrowed to the region instead.
+    resources = ["arn:aws:bedrock:${var.region}::foundation-model/*"]
+  }
+
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.crawler.arn}:*", "${aws_cloudwatch_log_group.worker.arn}:*"]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda" {
+  name   = "${local.name}-lambda"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.lambda.json
+}
+
+# ------------------------------------------------------------------ logging
+# Retention is set explicitly. An unset log group retains forever, which is a
+# cost that grows quietly and is nobody's job to notice.
+
+resource "aws_cloudwatch_log_group" "crawler" {
+  name              = "/aws/lambda/${local.name}-crawler"
+  retention_in_days = var.log_retention_days
+}
+
+resource "aws_cloudwatch_log_group" "worker" {
+  name              = "/aws/lambda/${local.name}-worker"
+  retention_in_days = var.log_retention_days
+}
+
+# ---------------------------------------------------------------- scheduling
+
+data "aws_iam_policy_document" "scheduler_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "scheduler" {
+  name               = "${local.name}-scheduler"
+  assume_role_policy = data.aws_iam_policy_document.scheduler_assume.json
+}
+
+resource "aws_iam_role_policy" "scheduler" {
+  name = "${local.name}-scheduler"
+  role = aws_iam_role.scheduler.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["sqs:SendMessage"]
+      Resource = aws_sqs_queue.work.arn
+    }]
+  })
+}
+
+resource "aws_scheduler_schedule" "crawl" {
+  name                         = "${local.name}-crawl"
+  schedule_expression          = var.crawl_schedule
+  schedule_expression_timezone = "Europe/Madrid"
+
+  flexible_time_window {
+    # The crawl is not time-critical to the minute, and a window lets AWS
+    # spread load. Briefs are delivered on their own schedule, not this one.
+    mode                      = "FLEXIBLE"
+    maximum_window_in_minutes = 15
+  }
+
+  target {
+    arn      = aws_sqs_queue.work.arn
+    role_arn = aws_iam_role.scheduler.arn
+    input = jsonencode({
+      task = "crawl"
+      days = var.crawl_days
+    })
+  }
+}
+
+# -------------------------------------------------------------- cost control
+# In from the first deploy, not added after a surprise bill.
+
+resource "aws_budgets_budget" "monthly" {
+  name         = "${local.name}-monthly"
+  budget_type  = "COST"
+  limit_amount = tostring(var.monthly_budget_usd)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  cost_filter {
+    name   = "TagKeyValue"
+    values = ["user:CostCentre$regwatch"]
+  }
+
+  # 50% of actual: early warning while there is still time to act.
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 50
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "ACTUAL"
+    subscriber_email_addresses = [var.budget_alert_email]
+  }
+
+  # 100% forecast: the useful one — it fires before the money is spent.
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 100
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "FORECASTED"
+    subscriber_email_addresses = [var.budget_alert_email]
+  }
+}
+
+# ----------------------------------------------------------------- alerting
+
+resource "aws_sns_topic" "alarms" {
+  name = "${local.name}-alarms"
+}
+
+resource "aws_sns_topic_subscription" "alarms_email" {
+  topic_arn = aws_sns_topic.alarms.arn
+  protocol  = "email"
+  endpoint  = var.budget_alert_email
+}
+
+# Anything in the dead-letter queue means documents are being dropped.
+resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
+  alarm_name          = "${local.name}-dlq-not-empty"
+  alarm_description   = "Messages are failing repeatedly and landing in the DLQ. See docs/RUNBOOK.md."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions          = { QueueName = aws_sqs_queue.dlq.name }
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+}
+
+# The SLO: work must not sit in the queue. 30 minutes is the gap that would
+# make an 08:00 brief late.
+resource "aws_cloudwatch_metric_alarm" "queue_backing_up" {
+  alarm_name          = "${local.name}-queue-age"
+  alarm_description   = "Work has been queued for over 30 minutes; briefs will be late."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateAgeOfOldestMessage"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = 1800
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions          = { QueueName = aws_sqs_queue.work.name }
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+}
