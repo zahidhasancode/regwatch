@@ -1,18 +1,16 @@
 # Infrastructure
 
-Terraform for the AWS side. Validated but **not yet applied** — see the warning
-below before running anything that costs money.
+Terraform for the AWS side. Applied in `eu-south-2` since 29 November 2026 —
+see the account note below before running anything that costs money.
 
 ## Before you deploy: which account?
 
 `var.aws_profile` has **no default**, deliberately. A stray `terraform apply`
 must not land in whichever account happens to be configured on the machine.
-
-Create a personal account and profile first:
+Name the profile on purpose, and check which account it points at first:
 
 ```bash
-aws configure --profile regwatch-personal
-aws sts get-caller-identity --profile regwatch-personal   # check the account id
+aws sts get-caller-identity --profile <your-profile>   # check the account id
 ```
 
 ## What gets created
