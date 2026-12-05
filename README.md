@@ -9,15 +9,18 @@ schedule. 213 tests, no network in any of them.
 
 | Measured | |
 |---|---|
-| **Four agents against one** | 2.00× the cost per document, routed fan-out vs a single generalist assessor |
 | **Re-crawl transfer** | 2,888,710 bytes → **0**, by sending the stored ETag as `If-None-Match` |
 | **Corpus** | 41 documents · 392 chunks · 2 sources · 2 languages |
-| **Running cost** | $0.00 of AWS to date; about €1.30/month of model tokens at the intended volume |
+| **AWS cost** | $0.00 to date |
 
-> **Not yet measured: accuracy.** The golden set is still being labelled, so this
-> README makes no claim about how often the agent is right. The harness, the graders
-> and the CI gate are built and tested — see [Evaluation](#evaluation) — and the number
-> goes here when real labels exist, not before.
+> **Not yet measured: accuracy, and what a real model costs.** The agent has so far run
+> only against a mock model. The golden set is still being labelled, so this README makes
+> no claim about how often the agent is right. The harness, the graders and the CI gate
+> are built and tested — see [Evaluation](#evaluation) — and the number goes here when
+> real labels exist, not before. The cost of four agents against one is
+> [modelled below](#why-this-exists) from call counts, and the model-token budget (about
+> €1.30/month at the intended volume) is an estimate; both are replaced by real token
+> counts after the first run against a real model.
 
 ---
 
@@ -30,7 +33,9 @@ right — and did four agents beat one?**
 
 The same pipeline runs in `single` mode (one generalist assessor) or `specialists` mode
 (a router fans out to domain experts in parallel, and an aggregator reconciles them), so
-the eval harness compares them directly. Cost per document, measured:
+the eval harness compares them directly. Cost per document, **modelled, not yet
+measured**: every model call is counted at a fixed 1,000 input and 120 output tokens at
+Claude Haiku 4.5 prices, so these ratios are call counts priced, not observed usage:
 
 | Variant | Assessors | Cost/doc | vs single |
 |---|---|---|---|
@@ -39,13 +44,14 @@ the eval harness compares them directly. Cost per document, measured:
 | all specialists | 4 | $0.00960 | 2.00x |
 | all + critic | 4 | $0.01120 | 2.33x |
 
-Those are the costs. **Whether the accuracy justifies them is the open question**, and it
-is answered by the golden set, not by assertion. If one generalist wins, that is the
-finding and it gets published.
+Real prompts differ in length by step, so the first run against a real model replaces this
+table with measured token counts. **Whether the accuracy justifies the cost is the open
+question**, and it is answered by the golden set, not by assertion. If one generalist wins,
+that is the finding and it gets published.
 
 So the instrumentation came first, before the agent. Every run records tokens, cost and
 latency per step, which model served it, how many retries it took, and whether a human
-corrected it. Every number in this README is derived from that record and can be traced
+corrected it. Every number this README calls measured is derived from that record and can be traced
 back to a specific run.
 
 ## What it does
