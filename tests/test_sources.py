@@ -446,9 +446,7 @@ def test_prose_mentioning_an_article_is_not_a_heading(line):
     assert ARTICLE_RE.match(line) is None
 
 
-@pytest.mark.parametrize(
-    "line", ["Article 1", "Artículo 1. Objeto.", "Artículo 3.", "Article 5a"]
-)
+@pytest.mark.parametrize("line", ["Article 1", "Artículo 1. Objeto.", "Artículo 3.", "Article 5a"])
 def test_real_headings_match(line):
     from regwatch.sources.extract import ARTICLE_RE
 
