@@ -88,6 +88,7 @@ terraform output env_file >> ../.env
 does. Run the smoke test straight after every apply:
 
 ```bash
+make install-agent                        # once: the agent check needs the Anthropic SDK
 AWS_PROFILE=<your-profile> make smoke     # from the repository root
 ```
 
@@ -101,11 +102,19 @@ It checks the deployed stack end to end and writes `reports/smoke.json`:
 | `schedule` | The crawl schedule exists and is `ENABLED` |
 | `alarms` | All three alarms exist and none is in `ALARM` |
 | `crawler` | Invokes the crawler on a one-document window, then finds that document in the bucket |
+| `agent` | Runs the agent once on that document, as `scripts/run_agent.py` does (Claude Haiku 4.5, the LexFlow AI profile), with the API key read from Parameter Store. Passes only if the trace in `reports/smoke.runs.jsonl` records a real Claude model id and a billed cost |
 
 Each line prints PASS or FAIL with the measured latency, and the command exits
 non-zero if anything failed. It never receives from the work queue: the Lambda
 consumes it, and a test that took messages would race the Lambda and use up a
 real message's retries before the dead-letter queue.
+
+`agent` is the one check that costs money: one triage call on an EUR-Lex
+document measured $0.0014 and 2.4 s (2026-12-05). Its spend is capped by
+`--agent-cap`, $0.05 by default. The cap is checked before every model call,
+and a run that reaches it fails the check rather than passing on a partial
+result. The key is never printed: a missing or placeholder value fails with
+its length, not its contents.
 
 The checks need a crawler built from this repository: the canary and the
 `doc_ids` in the crawl summary are recent. If `sqs` or `crawler` fails with
@@ -127,8 +136,11 @@ exchanges it for the `regwatch-ci` role's credentials, which last 15 minutes.
 - **Permissions.** Exactly the calls `scripts/smoke.py` makes, on exactly these
   resources: write and delete under `smoke/`, read `raw/eur-lex/`, send to the
   work queue, read the DLQ depth, search the crawler's log group, invoke the
-  crawler, read the schedule and the three alarms. It cannot change
-  infrastructure, and it cannot read the API key.
+  crawler, read the schedule and the three alarms, and read the API key
+  parameter for the agent check's one model call. It cannot change
+  infrastructure. The key is decrypted with the AWS managed `aws/ssm` key,
+  whose key policy already allows that through Parameter Store, so the role
+  has no KMS permission of its own.
 - **The role ARN** is the repository secret `REGWATCH_CI_ROLE_ARN`. It is not a
   credential: it grants nothing without a token that passes the trust policy,
   so no credential is stored in GitHub. It is a secret only so that GitHub

@@ -6,7 +6,8 @@
     python scripts/smoke.py --json reports/smoke.json
 
 Checks S3, the work queue and its dead-letter queue, the crawl schedule, the
-alarms and the crawler Lambda, against the real resources. Each prints PASS or
+alarms, the crawler Lambda and one real agent run, against the real resources.
+The agent run costs real money, capped by --agent-cap. Each prints PASS or
 FAIL with its measured latency. Exits 1 if any check failed, and 2 if it could
 not reach AWS at all. What each check does, and why it is safe to run against
 production, is in src/regwatch/smoke.py.
@@ -34,7 +35,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
-from regwatch.smoke import CHECKS, Clients, Stack, run  # noqa: E402
+from regwatch.smoke import CHECKS, AgentSmoke, Clients, Stack, run  # noqa: E402
 
 # The crawler's own timeout (var.lambda_timeout_s), plus a margin, so a slow
 # crawl is reported by the function rather than cut off by the client.
@@ -73,6 +74,24 @@ def main() -> int:
         default=10,
         help="window for the crawler check; 10 is the schedule's own (var.crawl_days)",
     )
+    ap.add_argument(
+        "--agent-doc",
+        help="document for the agent check; default: the one the crawler check confirmed",
+    )
+    ap.add_argument(
+        "--agent-cap",
+        type=float,
+        default=0.05,
+        help="USD ceiling for the agent run; reaching it fails the check",
+    )
+    ap.add_argument("--agent-model", default="claude-haiku-4-5", help="as scripts/run_agent.py")
+    ap.add_argument("--profile", type=Path, default=ROOT / "evals" / "profiles" / "lexflow-ai.json")
+    ap.add_argument(
+        "--trace",
+        type=Path,
+        default=ROOT / "reports" / "smoke.runs.jsonl",
+        help="where the agent run's trace is written",
+    )
     args = ap.parse_args()
     only = [c.strip() for c in args.only.split(",")] if args.only else list(CHECKS)
 
@@ -101,6 +120,13 @@ def main() -> int:
             only=only,
             canary_timeout_s=args.canary_timeout,
             crawl_days=args.crawl_days,
+            agent=AgentSmoke(
+                cap_usd=args.agent_cap,
+                model=args.agent_model,
+                profile=args.profile,
+                trace=args.trace,
+                doc_id=args.agent_doc,
+            ),
             on_result=lambda r: print(r.line(), flush=True),
         )
     except ValueError as exc:
