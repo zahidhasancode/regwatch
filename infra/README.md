@@ -124,12 +124,16 @@ exchanges it for the `regwatch-ci` role's credentials, which last 15 minutes.
   work queue, read the DLQ depth, search the crawler's log group, invoke the
   crawler, read the schedule and the three alarms. It cannot change
   infrastructure, and it cannot read the API key.
-- **The role ARN** is the repository variable `REGWATCH_CI_ROLE_ARN`, not a
-  secret: an ARN grants nothing by itself, and a variable keeps the account id
-  out of a public repository. Set it once after the first apply:
+- **The role ARN** is the repository secret `REGWATCH_CI_ROLE_ARN`. It is not a
+  credential: it grants nothing without a token that passes the trust policy,
+  so no credential is stored in GitHub. It is a secret only so that GitHub
+  masks it. The runner prints a step's inputs in the log header before
+  `mask-aws-account-id` can act. A repository variable is printed as is, and on
+  a public repository that log is public. The first live run did exactly that.
+  Set the secret once after the first apply:
 
   ```bash
-  gh variable set REGWATCH_CI_ROLE_ARN --body "$(terraform output -raw ci_role_arn)"
+  gh secret set REGWATCH_CI_ROLE_ARN --body "$(terraform output -raw ci_role_arn)"
   ```
 
 ## Notes
