@@ -1,0 +1,65 @@
+name: Live
+
+# Checks the deployed stack with real AWS credentials, after every merge and on
+# demand. ci.yml is the other half: it runs on pull requests with no
+# credentials, no key and no network.
+#
+# Never on pull_request. A pull request can edit this file, and one from a fork
+# runs code nobody has reviewed. The role this assumes trusts only tokens for
+# this repository's main branch, so a pull request could not assume it anyway;
+# the trigger list keeps it from trying.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # to request GitHub's OIDC token; nothing is stored in GitHub
+
+# Two live runs never overlap: the smoke test writes canaries and invokes the
+# crawler, and a second run started mid-way would only muddle both.
+concurrency:
+  group: live
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    # A manual run can be started on any branch. The role would refuse it; this
+    # says why, instead of an AssumeRoleWithWebIdentity error.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: make install
+
+      - name: Assume the CI role through OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          # A repository variable, not a secret: a role ARN grants nothing on its
+          # own. It keeps the account id out of a public repository.
+          role-to-assume: ${{ vars.REGWATCH_CI_ROLE_ARN }}
+          aws-region: eu-south-2
+          role-session-name: regwatch-live-${{ github.run_id }}
+          role-duration-seconds: 900 # the STS minimum
+          mask-aws-account-id: true
+
+      - name: Smoke test
+        shell: bash # with pipefail, so tee cannot hide a failure
+        run: make smoke 2>&1 | tee reports/smoke.txt
+
+      - name: Upload smoke results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ github.run_id }}
+          path: reports/smoke.*
+          if-no-files-found: warn

@@ -25,6 +25,7 @@ aws sts get-caller-identity --profile <your-profile>   # check the account id
 | CloudWatch log groups, 14-day retention | Retention set explicitly — unset means forever, and forever costs | cents |
 | AWS Budget $10, 30% actual + 100% forecast | Fires *before* the money is spent | free |
 | SNS topic + 3 alarms | DLQ not empty; queue older than 30 minutes; crawler erroring | free tier |
+| GitHub OIDC provider + `regwatch-ci` role (`ci.tf`) | The live workflow reaches AWS with no stored secret | free |
 
 No database yet. Postgres is the one genuinely expensive piece (~€12–15/month
 even at `t4g.micro`), and there is nothing to keep in it until approvals and
@@ -104,6 +105,32 @@ real message's retries before the dead-letter queue.
 The checks need a crawler built from this repository: the canary and the
 `doc_ids` in the crawl summary are recent. If `sqs` or `crawler` fails with
 "predates", rebuild with `scripts/build_lambda.sh` and apply.
+
+## CI access: `ci.tf` and `.github/workflows/live.yml`
+
+The live workflow runs `make smoke` on every push to `main` and on manual
+dispatch. It holds no AWS key: it asks GitHub for a short-lived OIDC token and
+exchanges it for the `regwatch-ci` role's credentials, which last 15 minutes.
+
+- **Trust.** The role accepts a token only if its audience is
+  `sts.amazonaws.com` and its subject is exactly this repository's `main`
+  branch (`var.github_oidc_subject` plus `:ref:refs/heads/main`). Pull
+  requests carry a `pull_request` subject and other branches their own ref, so
+  neither can assume it. The subject uses GitHub's immutable form, with the
+  numeric owner and repository ids, so a recreated repository of the same name
+  does not match.
+- **Permissions.** Exactly the calls `scripts/smoke.py` makes, on exactly these
+  resources: write and delete under `smoke/`, read `raw/eur-lex/`, send to the
+  work queue, read the DLQ depth, search the crawler's log group, invoke the
+  crawler, read the schedule and the three alarms. It cannot change
+  infrastructure, and it cannot read the API key.
+- **The role ARN** is the repository variable `REGWATCH_CI_ROLE_ARN`, not a
+  secret: an ARN grants nothing by itself, and a variable keeps the account id
+  out of a public repository. Set it once after the first apply:
+
+  ```bash
+  gh variable set REGWATCH_CI_ROLE_ARN --body "$(terraform output -raw ci_role_arn)"
+  ```
 
 ## Notes
 
