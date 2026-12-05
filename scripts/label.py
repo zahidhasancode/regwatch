@@ -22,7 +22,6 @@ For each document you answer:
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
@@ -30,15 +29,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from regwatch.evals.labelling import GoldenSet, Label, pending_documents  # noqa: E402
+from regwatch.profiles import company_view, load_profile  # noqa: E402
 from regwatch.sources.base import RawStore  # noqa: E402
-from regwatch.sources.extract import chunk_by_article, to_text  # noqa: E402
+from regwatch.sources.extract import chunk_document  # noqa: E402
 
 RULE = "─" * 78
-
-
-def load_profile(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return data
 
 
 def show_profile(data: dict) -> None:
@@ -140,8 +135,7 @@ def main() -> int:
         if content is None:
             print(f"  ! no stored content for {cand['doc_id']}, skipping")
             continue
-        text = to_text(content)
-        chunks = chunk_by_article(text, doc_id=cand["doc_id"])
+        text, chunks = chunk_document(content, doc_id=cand["doc_id"])
 
         chars = args.chars
         started = time.monotonic()
@@ -177,7 +171,9 @@ def main() -> int:
             published=cand["published"],
             source=cand["source"],
             language=cand["language"],
-            profile=profile_data["profile"],
+            # The same view the agent is given, criteria included, so a
+            # label and a prediction are judged against the same text.
+            profile=company_view(profile_data),
             label=Label(
                 doc_id=cand["doc_id"],
                 relevant=relevant,

@@ -118,6 +118,10 @@ class NoActiveRunError(RuntimeError):
 class Recorder:
     def __init__(self, sink: Sink | None = None):
         self.sink = sink or MemorySink()
+        #: The most recently finished run, whichever sink it went to. Callers
+        #: that need a run's cost or latency read it here rather than reaching
+        #: into a sink, which a JSONL sink cannot answer.
+        self.last_run: RunRecord | None = None
 
     @property
     def current(self) -> RunRecord:
@@ -139,6 +143,7 @@ class Recorder:
         finally:
             record.ended_at = _now()
             _current.reset(token)
+            self.last_run = record
             self.sink.write(record)
 
     @contextmanager

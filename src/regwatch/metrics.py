@@ -169,3 +169,58 @@ def failure_breakdown(outcomes: Iterable[Outcome]) -> dict[str, int]:
         key = o.failure_kind or "unclassified"
         counts[key] = counts.get(key, 0) + 1
     return dict(sorted(counts.items(), key=lambda kv: kv[1], reverse=True))
+
+
+def run_report(runs: Sequence[dict], decisions: Sequence[dict]) -> dict[str, object]:
+    """What a run over a corpus cost, how long each document took, and where
+    the documents went. No accuracy: that needs labels.
+
+    `runs` are the telemetry traces (`runs.jsonl`), `decisions` the runner's
+    per-document records (`decisions.jsonl`); they join on `run_id`. Cost and
+    latency are per document, end to end, split by how far the document got,
+    because a document triage drops and one that reaches a brief differ by an
+    order of magnitude and one average would describe neither.
+    """
+    traces = {r["run_id"]: r for r in runs}
+    joined = [(d, traces.get(d.get("run_id"))) for d in decisions]
+
+    def block(rows: list[dict]) -> dict[str, float | int]:
+        costs = [r["cost_usd"] for r in rows]
+        latencies = [r["latency_ms"] for r in rows]
+        return {
+            "n": len(rows),
+            "cost_total_usd": sum(costs),
+            "cost_mean_usd": mean(costs) if costs else 0.0,
+            "latency_p50_ms": percentile(latencies, 50),
+            "latency_p95_ms": percentile(latencies, 95),
+        }
+
+    def where(test) -> list[dict]:
+        return [r for d, r in joined if r is not None and test(d)]
+
+    outcomes: dict[str, int] = {}
+    for d in decisions:
+        outcomes[d["outcome"]] = outcomes.get(d["outcome"], 0) + 1
+    cost_by_step: dict[str, float] = {}
+    for r in runs:
+        for s in r.get("steps", []):
+            cost_by_step[s["name"]] = cost_by_step.get(s["name"], 0.0) + s.get("cost_usd", 0.0)
+
+    return {
+        "documents": len(decisions),
+        "untraced": sum(1 for _, r in joined if r is None),
+        "models": sorted({s["model"] for r in runs for s in r.get("steps", []) if s.get("model")}),
+        "outcomes": dict(sorted(outcomes.items())),
+        "survived_triage": sum(
+            1 for d in decisions if (d.get("triage") or {}).get("maybe_relevant") is True
+        ),
+        "briefs": outcomes.get("awaiting_approval", 0),
+        "repairs": sum(d.get("repairs", 0) for d in decisions),
+        "tokens_in": sum(r.get("tokens_in", 0) for r in runs),
+        "tokens_out": sum(r.get("tokens_out", 0) for r in runs),
+        "all": block(where(lambda d: True)),
+        "triaged_out": block(where(lambda d: d["outcome"] == "triaged_out")),
+        "past_triage": block(where(lambda d: d["outcome"] != "triaged_out")),
+        "briefs_filed": block(where(lambda d: d["outcome"] == "awaiting_approval")),
+        "cost_by_step": dict(sorted(cost_by_step.items(), key=lambda kv: -kv[1])),
+    }

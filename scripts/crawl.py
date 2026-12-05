@@ -28,7 +28,7 @@ load_dotenv(ROOT / ".env")
 from regwatch.sources.base import RawStore  # noqa: E402
 from regwatch.sources.boe import BoeSource  # noqa: E402
 from regwatch.sources.eurlex import EurLexSource  # noqa: E402
-from regwatch.sources.extract import chunk_by_article, to_text  # noqa: E402
+from regwatch.sources.extract import chunk_document  # noqa: E402
 from regwatch.sources.s3store import S3RawStore  # noqa: E402
 
 
@@ -143,8 +143,7 @@ def main() -> int:
             print(f"  {flag} {ref.doc_id:<14} {len(doc.content):>9,}B  {ref.title[:52]}")
 
             if args.show:
-                text = to_text(doc.content)
-                chunks = chunk_by_article(text, doc_id=ref.doc_id)
+                text, chunks = chunk_document(doc.content, doc_id=ref.doc_id)
                 print(f"       {len(text):,} chars -> {len(chunks)} chunks")
                 for c in chunks[:3]:
                     preview = " ".join(c.text.split())[:100]

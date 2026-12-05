@@ -166,3 +166,36 @@ def test_rare_terms_outrank_common_ones(corpus):
     rare = corpus.search("creosote", limit=1)[0].score
     common = corpus.search("article", limit=1)[0].score
     assert rare > common
+
+
+PERMITS = b"""<html><body>
+<p>Residence permits for foreign workers have been handled by the State. Residence
+permits for foreign workers will now be handled by the regions, as the reasons
+below explain at length for foreign workers and their residence permits.</p>
+<p>Article 1</p>
+<p>Applications for residence permits by foreign workers shall be filed with the
+regional authority, which shall decide within three months.</p>
+<p>Article 2</p>
+<p>This Regulation enters into force on the twentieth day.</p>
+</body></html>"""
+
+
+def test_within_a_document_the_article_outranks_a_short_clause(tmp_path):
+    """Scored with the title, every chunk of a document matched the query
+    equally and the shortest won: the entry-into-force line ranked above the
+    article that sets the obligation."""
+    store = RawStore(tmp_path)
+    title = "Regulation on residence permits for foreign workers"
+    ref = DocumentRef("eur-lex", "32026R0007", title, date(2026, 12, 1), "eng", "u")
+    store.put(FetchedDocument(ref, PERMITS, "application/xhtml+xml"))
+    hits = Corpus(store=store).search(title, doc_id="32026R0007", limit=5)
+    order = [h.heading for h in hits]
+    assert order.index("Article 1") < order.index("Article 2")
+
+
+def test_across_documents_the_title_still_finds_the_articles(corpus):
+    """The title stays indexed with every chunk for corpus-wide search."""
+    hits = corpus.search("creosote", limit=5)
+    assert any(h.doc_id == "32026R2593" and h.heading == "Article 2" for h in hits), (
+        "an article that never says 'creosote' is still found through its title"
+    )

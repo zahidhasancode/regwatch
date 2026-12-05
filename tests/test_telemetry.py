@@ -51,6 +51,18 @@ def test_unknown_model_raises_rather_than_reporting_zero():
         cost_usd("some-model-nobody-priced", tokens_in=100)
 
 
+def test_the_snapshot_id_the_api_returns_is_priced_as_its_alias():
+    # Asked for claude-haiku-4-5, the API reports claude-haiku-4-5-20251001.
+    assert cost_usd("claude-haiku-4-5-20251001", tokens_in=1_000_000) == cost_usd(
+        "claude-haiku-4-5", tokens_in=1_000_000
+    )
+
+
+def test_an_unseen_snapshot_is_not_priced_by_guessing():
+    with pytest.raises(UnknownModelError):
+        cost_usd("claude-haiku-4-5-20991231", tokens_in=100)
+
+
 def test_failed_step_is_recorded_and_exception_propagates():
     sink = MemorySink()
     rec = Recorder(sink)
@@ -119,6 +131,28 @@ def test_variant_is_recorded_for_ablation():
     with rec.run("t1", variant="no-self-correction"):
         pass
     assert sink.runs[0].variant == "no-self-correction"
+
+
+def test_last_run_is_readable_whatever_the_sink(tmp_path):
+    # A JSONL sink keeps nothing in memory, so the caller that files a brief
+    # used to read cost 0.0 for every real run. The recorder now holds it.
+    rec = Recorder(JsonlSink(tmp_path / "runs.jsonl"))
+    assert rec.last_run is None
+    with rec.run("t1"):
+        with rec.step("triage", StepKind.LLM, model="haiku") as st:
+            st.usage(tokens_in=1_000_000, tokens_out=0)
+    assert rec.last_run is not None
+    assert rec.last_run.task_id == "t1"
+    assert rec.last_run.cost_usd == pytest.approx(1.00)
+    assert rec.last_run.ended_at is not None
+
+
+def test_last_run_is_kept_when_the_run_fails():
+    rec = Recorder(MemorySink())
+    with pytest.raises(RuntimeError):
+        with rec.run("boom"):
+            raise RuntimeError("provider down")
+    assert rec.last_run.status == Status.FAILED
 
 
 def test_jsonl_sink_roundtrips(tmp_path):

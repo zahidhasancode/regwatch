@@ -94,3 +94,58 @@ def test_failure_breakdown_ranks_biggest_bucket_first():
     assert list(counts) == ["wrong_citation", "gave_up", "unclassified"]
     assert counts["wrong_citation"] == 2
     assert "d" not in counts
+
+
+def _trace(run_id, cost, ms, *steps):
+    return {
+        "run_id": run_id,
+        "cost_usd": cost,
+        "latency_ms": ms,
+        "tokens_in": 100,
+        "tokens_out": 10,
+        "steps": [
+            {"name": n, "model": "claude-haiku-4-5-20251001", "cost_usd": c} for n, c in steps
+        ],
+    }
+
+
+def test_run_report_splits_by_how_far_each_document_got():
+    from regwatch.metrics import run_report
+
+    runs = [
+        _trace("a", 0.001, 1000, ("triage", 0.001)),
+        _trace("b", 0.001, 2000, ("triage", 0.001)),
+        _trace("c", 0.004, 5000, ("triage", 0.001), ("assess:immigration", 0.003)),
+        _trace(
+            "d", 0.020, 40000, ("triage", 0.001), ("assess:immigration", 0.004), ("draft", 0.015)
+        ),
+    ]
+    decisions = [
+        {"run_id": "a", "outcome": "triaged_out", "triage": {"maybe_relevant": False}},
+        {"run_id": "b", "outcome": "triaged_out", "triage": {"maybe_relevant": False}},
+        {"run_id": "c", "outcome": "not_relevant", "triage": {"maybe_relevant": True}},
+        {
+            "run_id": "d",
+            "outcome": "awaiting_approval",
+            "triage": {"maybe_relevant": True},
+            "repairs": 1,
+        },
+    ]
+    r = run_report(runs, decisions)
+
+    assert r["documents"] == 4 and r["untraced"] == 0
+    assert r["models"] == ["claude-haiku-4-5-20251001"]
+    assert r["survived_triage"] == 2 and r["briefs"] == 1 and r["repairs"] == 1
+    assert r["outcomes"] == {"awaiting_approval": 1, "not_relevant": 1, "triaged_out": 2}
+    assert r["all"]["cost_total_usd"] == pytest.approx(0.026)
+    assert r["triaged_out"]["latency_p50_ms"] == 1500
+    assert r["past_triage"]["n"] == 2
+    assert r["briefs_filed"]["cost_mean_usd"] == pytest.approx(0.020)
+    assert list(r["cost_by_step"])[0] == "draft", "biggest spend first"
+
+
+def test_run_report_counts_a_decision_with_no_trace():
+    from regwatch.metrics import run_report
+
+    r = run_report([], [{"run_id": "x", "outcome": "triaged_out", "triage": {}}])
+    assert r["untraced"] == 1 and r["all"]["n"] == 0

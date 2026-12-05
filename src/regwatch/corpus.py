@@ -23,7 +23,7 @@ from functools import cached_property
 from typing import Any
 
 from .sources.base import RawStore
-from .sources.extract import Chunk, chunk_by_article, to_text
+from .sources.extract import Chunk, chunk_document
 
 _WORD = re.compile(r"[\w\-/]+", re.UNICODE)
 
@@ -110,6 +110,10 @@ class _Indexed:
     tokens: list[str]
     counts: Counter
     meta: dict[str, Any]
+    #: The chunk's own words, without the title. Within one document the title
+    #: is on every chunk, so it cannot tell them apart; see `search`.
+    body: Counter = field(default_factory=Counter)
+    body_len: int = 0
 
 
 @dataclass
@@ -138,28 +142,41 @@ class Corpus:
     def _index(self) -> list[_Indexed]:
         indexed: list[_Indexed] = []
         for meta in self._documents:
-            text = self._text_for(meta)
+            text, chunks = self._parsed(meta)
             if not text:
                 continue
-            for chunk in chunk_by_article(
-                text, doc_id=meta["doc_id"], max_chars=self.max_chunk_chars
-            ):
+            for chunk in chunks:
                 # The title is indexed with every chunk: a search for the subject
                 # of a regulation should find its articles, not only its preamble.
-                tokens = tokenise(f"{meta.get('title', '')} {chunk.text}")
+                body = tokenise(chunk.text)
+                tokens = tokenise(meta.get("title", "")) + body
                 indexed.append(
-                    _Indexed(chunk=chunk, tokens=tokens, counts=Counter(tokens), meta=meta)
+                    _Indexed(
+                        chunk=chunk,
+                        tokens=tokens,
+                        counts=Counter(tokens),
+                        meta=meta,
+                        body=Counter(body),
+                        body_len=len(body),
+                    )
                 )
         return indexed
 
-    def _text_for(self, meta: dict[str, Any]) -> str:
+    def _parsed(self, meta: dict[str, Any]) -> tuple[str, list[Chunk]]:
+        """Text and chunks for one stored version, parsed once. Chunking needs
+        the stored markup, not only the text: BOE marks its own headings."""
         key = f"{meta['source']}/{meta['doc_id']}/{meta.get('sha256')}"
         if key in self._cache:
             return self._cache[key]
         content = self.store.get(meta["source"], meta["doc_id"], meta.get("sha256"))
-        text = to_text(content) if content else ""
-        self._cache[key] = text
-        return text
+        parsed: tuple[str, list[Chunk]] = ("", [])
+        if content:
+            parsed = chunk_document(content, doc_id=meta["doc_id"], max_chars=self.max_chunk_chars)
+        self._cache[key] = parsed
+        return parsed
+
+    def _text_for(self, meta: dict[str, Any]) -> str:
+        return self._parsed(meta)[0]
 
     @cached_property
     def _df(self) -> Counter:
@@ -174,9 +191,15 @@ class Corpus:
             return 0.0
         return sum(len(i.tokens) for i in self._index) / len(self._index)
 
+    @cached_property
+    def _avg_body_len(self) -> float:
+        if not self._index:
+            return 0.0
+        return sum(i.body_len for i in self._index) / len(self._index)
+
     def refresh(self) -> None:
         """Drop the index. Call after a crawl adds documents."""
-        for attr in ("_documents", "_index", "_df", "_avg_len"):
+        for attr in ("_documents", "_index", "_df", "_avg_len", "_avg_body_len"):
             self.__dict__.pop(attr, None)
         self._cache.clear()
 
@@ -192,7 +215,15 @@ class Corpus:
         language: str | None = None,
         doc_id: str | None = None,
     ) -> list[SearchHit]:
-        """BM25 over chunks, with metadata filters applied before scoring."""
+        """BM25 over chunks, with metadata filters applied before scoring.
+
+        Across the corpus each chunk is scored with its document's title, so a
+        search for a regulation's subject finds its articles. Within one
+        document (`doc_id`) the title is on every chunk and tells them nothing
+        apart: scored with it, the shortest chunks won — a repeal clause or the
+        entry-into-force line ranked above the article that sets the
+        obligation. So there, chunks are scored on their own words.
+        """
         terms = tokenise(query)
         if not terms:
             return []
@@ -217,7 +248,10 @@ class Corpus:
             if doc_id and meta.get("doc_id") != doc_id:
                 continue
 
-            score = self._bm25(terms, item, n)
+            if doc_id:
+                score = self._bm25(terms, item.body, item.body_len, self._avg_body_len, n)
+            else:
+                score = self._bm25(terms, item.counts, len(item.tokens), self._avg_len, n)
             if score <= 0:
                 continue
 
@@ -238,16 +272,16 @@ class Corpus:
         hits.sort(key=lambda h: h.score, reverse=True)
         return hits[:limit]
 
-    def _bm25(self, terms: list[str], item: _Indexed, n: int) -> float:
+    def _bm25(self, terms: list[str], counts: Counter, length: int, avg: float, n: int) -> float:
         score = 0.0
-        length = len(item.tokens) or 1
+        length = length or 1
         for term in terms:
-            tf = item.counts.get(term, 0)
+            tf = counts.get(term, 0)
             if tf == 0:
                 continue
             df = self._df.get(term, 0)
             idf = math.log(((n - df + 0.5) / (df + 0.5)) + 1.0)
-            denom = tf + self.k1 * (1 - self.b + self.b * length / (self._avg_len or 1))
+            denom = tf + self.k1 * (1 - self.b + self.b * length / (avg or 1))
             score += idf * (tf * (self.k1 + 1)) / denom
         return score
 
@@ -280,10 +314,10 @@ class Corpus:
 
     def articles(self, doc_id: str) -> list[dict[str, Any]]:
         """Every article in a document, as citable units."""
-        doc = self.get(doc_id)
-        if doc is None:
+        meta = next((m for m in self._documents if m["doc_id"] == doc_id), None)
+        if meta is None:
             return []
-        chunks = chunk_by_article(doc["text"], doc_id=doc_id, max_chars=self.max_chunk_chars)
+        _, chunks = self._parsed(meta)
         return [
             {
                 "index": c.index,

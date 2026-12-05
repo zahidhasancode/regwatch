@@ -8,7 +8,7 @@ from datetime import date
 
 import pytest
 
-from regwatch.agent.graph import AgentConfig, build_agent, run_once
+from regwatch.agent.graph import AgentConfig, build_agent, outcome, run_once
 from regwatch.agent.llm import Budget, FailingLLM, ScriptedLLM, parse_json
 from regwatch.agent.specialists import SPECIALISTS
 from regwatch.corpus import Corpus
@@ -183,6 +183,44 @@ def test_a_brief_that_stays_ungrounded_never_reaches_a_human():
     assert out.get("approved") is None, "never ask a human to approve a known-ungrounded brief"
 
 
+def test_an_ungrounded_brief_is_not_awaiting_approval_though_it_has_text():
+    # The runner used to file anything relevant with a brief. This state has
+    # both, and the graph ended it before approval: it must not be filed.
+    bad = j(brief="Article 99 applies [32026D2611].", citations=["32026D2611"])
+    llm = scripted(
+        j(maybe_relevant=True, why="y"), j(relevant=True, why="y", confidence="high"), bad, bad
+    )
+    out = run_once(build_agent(llm=llm), DOC, COMPANY, thread_id="t9b")
+    assert out["relevant"] is True and out["brief"]
+    assert outcome(out) == "dropped_ungrounded"
+
+
+@pytest.mark.parametrize(
+    ("replies", "approve", "expected"),
+    [
+        ([j(maybe_relevant=False, why="fisheries")], None, "triaged_out"),
+        (
+            [j(maybe_relevant=True, why="y"), j(relevant=False, why="n", confidence="high")],
+            None,
+            "not_relevant",
+        ),
+        (good_run(), None, "awaiting_approval"),
+        (good_run(), True, "approved"),
+        (good_run(), False, "rejected"),
+    ],
+)
+def test_outcome_names_where_the_run_ended(replies, approve, expected):
+    out = run_once(
+        build_agent(llm=scripted(*replies)), DOC, COMPANY, thread_id="o", approve=approve
+    )
+    assert outcome(out) == expected
+
+
+def test_outcome_of_a_run_over_budget():
+    agent = build_agent(llm=scripted(*good_run()), config=AgentConfig(budget=Budget(max_calls=0)))
+    assert outcome(run_once(agent, DOC, COMPANY, thread_id="b")) == "budget_exceeded"
+
+
 def test_self_correction_can_be_disabled_for_ablation():
     llm = scripted(
         j(maybe_relevant=True, why="y"),
@@ -237,6 +275,18 @@ def test_call_ceiling_is_enforced():
     app = build_agent(llm=llm, config=AgentConfig(budget=Budget(max_calls=1)))
     out = run_once(app, DOC, COMPANY, thread_id="t14", approve=True)
     assert out["status"] == "budget_exceeded"
+
+
+def test_the_ceiling_is_per_run_not_per_agent():
+    """One agent runs a whole corpus. Counting calls across documents stopped
+    the first full run after its 25th call: 462 documents never assessed."""
+    llm = scripted(*good_run(), *good_run())
+    agent = build_agent(llm=llm, config=AgentConfig(budget=Budget(max_calls=len(good_run()))))
+    first = run_once(agent, DOC, COMPANY, thread_id="c1", approve=True)
+    second = run_once(agent, DOC, COMPANY, thread_id="c2", approve=True)
+    assert first["approved"] is True
+    assert second.get("status") != "budget_exceeded"
+    assert second["approved"] is True
 
 
 def test_provider_failure_is_recorded_on_the_run():
@@ -360,12 +410,63 @@ def test_route_all_consults_every_specialist():
     sink = MemorySink()
     rec = Recorder(sink)
     agent = build_agent(
-        llm=scripted(*multi_run(4)), recorder=rec, config=AgentConfig(route_all=True)
+        llm=scripted(*multi_run(len(SPECIALISTS))),
+        recorder=rec,
+        config=AgentConfig(route_all=True),
     )
     agent.run(DOC, COMPANY, thread_id="m3")
 
     assessors = {s.name for s in sink.runs[0].steps if s.name.startswith("assess:")}
     assert len(assessors) == len(SPECIALISTS)
+
+
+def _routed(title: str, text: str = "") -> list[str]:
+    from regwatch.agent.specialists import candidates
+
+    return [s.slug for s in candidates(title, text)]
+
+
+def test_a_keyword_inside_another_word_does_not_route():
+    """'transfer' inside 'transferencia' sent a decree moving work permits to
+    a region to the data-protection assessor."""
+    title = (
+        "Real Decreto 1080/2026, de traspaso de funciones a la Comunidad Autónoma "
+        "de Galicia sobre autorizaciones iniciales de trabajo"
+    )
+    text = "Se transfieren las funciones. La transferencia de medios materiales."
+    routed = _routed(title, text)
+    assert "data-protection" not in routed
+    assert "immigration" in routed
+
+
+@pytest.mark.parametrize(
+    ("text", "slug"),
+    [
+        ("Obligaciones con la Seguridad Social de los trabajadores", "employment"),
+        ("Tratamiento de datos personales por la AEPD", "data-protection"),
+        ("Sistemas de inteligencia artificial de alto riesgo", "ai-act"),
+        ("Incidentes de seguridad en el Esquema Nacional de Seguridad", "cybersecurity"),
+        ("Ley Orgánica 4/2000, sobre derechos y libertades de los extranjeros", "immigration"),
+        ("Providers shall notify every security incident", "cybersecurity"),
+        ("Employers of seasonal workers", "employment"),
+    ],
+)
+def test_spanish_and_english_text_reach_their_specialist(text, slug):
+    assert slug in _routed("Disposición", text)
+
+
+@pytest.mark.parametrize(
+    ("text", "not_slug"),
+    [
+        ("Cotizaciones a la Seguridad Social", "cybersecurity"),
+        ("Council Decision (CFSP) on the common foreign and security policy", "cybersecurity"),
+        ("Becas para residentes en el extranjero", "immigration"),
+        ("Ministerio de Inclusión, Seguridad Social y Migraciones", "immigration"),
+        ("Transfer of funds to the agency", "data-protection"),
+    ],
+)
+def test_a_broad_word_does_not_route_on_its_own(text, not_slug):
+    assert not_slug not in _routed("Disposición", text)
 
 
 def test_a_document_matching_no_keyword_still_gets_judged():
@@ -401,9 +502,7 @@ def test_disagreement_is_recorded_not_hidden():
     llm = scripted(
         j(maybe_relevant=True, why="y"),
         j(relevant=True, why="duties apply", confidence="high", in_scope=True),
-        j(relevant=False, why="not my area", confidence="low", in_scope=True),
-        j(relevant=False, why="no", confidence="low", in_scope=True),
-        j(relevant=False, why="no", confidence="low", in_scope=True),
+        *[j(relevant=False, why="no", confidence="low", in_scope=True)] * (len(SPECIALISTS) - 1),
         j(brief="X [32026D2611].", citations=["32026D2611"]),
     )
     agent = build_agent(llm=llm, config=AgentConfig(route_all=True))
@@ -421,9 +520,7 @@ def test_majority_policy_changes_the_outcome():
     replies = [
         j(maybe_relevant=True, why="y"),
         j(relevant=True, why="yes", confidence="high", in_scope=True),
-        j(relevant=False, why="no", confidence="low", in_scope=True),
-        j(relevant=False, why="no", confidence="low", in_scope=True),
-        j(relevant=False, why="no", confidence="low", in_scope=True),
+        *[j(relevant=False, why="no", confidence="low", in_scope=True)] * (len(SPECIALISTS) - 1),
         j(brief="X [32026D2611].", citations=["32026D2611"]),
     ]
     any_agent = build_agent(llm=scripted(*replies), config=AgentConfig(route_all=True))
@@ -439,16 +536,15 @@ def test_out_of_scope_specialists_do_not_count_as_votes_against():
     llm = scripted(
         j(maybe_relevant=True, why="y"),
         j(relevant=True, why="yes", confidence="high", in_scope=True),
-        j(relevant=False, why="outside my scope", confidence="low", in_scope=False),
-        j(relevant=False, why="outside my scope", confidence="low", in_scope=False),
-        j(relevant=False, why="outside my scope", confidence="low", in_scope=False),
+        *[j(relevant=False, why="outside my scope", confidence="low", in_scope=False)]
+        * (len(SPECIALISTS) - 1),
         j(brief="X [32026D2611].", citations=["32026D2611"]),
     )
     agent = build_agent(llm=llm, config=AgentConfig(route_all=True, aggregation="majority"))
     out = agent.run(DOC, COMPANY, thread_id="m9", approve=True)
 
-    assert len(out["verdict"]["out_of_scope"]) == 3
-    assert out["relevant"] is True, "one in-scope yes beats three abstentions"
+    assert len(out["verdict"]["out_of_scope"]) == len(SPECIALISTS) - 1
+    assert out["relevant"] is True, "one in-scope yes beats any number of abstentions"
 
 
 def test_critic_runs_only_when_enabled():
@@ -467,3 +563,57 @@ def test_critic_runs_only_when_enabled():
 def test_graph_has_the_multi_agent_nodes():
     nodes = set(build_agent(llm=scripted(*multi_run(1))).get_graph().nodes)
     assert {"specialist", "aggregate", "critic"} <= nodes
+
+
+PERMITS = b"""<html><body>
+<p>Residence permits for foreign workers will now be handled by the regions,
+as the reasons below explain for foreign workers and their residence permits.</p>
+<p>Article 1</p>
+<p>Applications for residence permits by foreign workers shall be filed with the
+regional authority, which shall decide within three months.</p>
+<p>Article 2</p>
+<p>This Regulation enters into force on the twentieth day.</p>
+</body></html>"""
+
+
+def test_retrieval_puts_the_articles_before_the_preamble(tmp_path):
+    """A brief must cite the article that sets the obligation; the preamble
+    restates the subject, so it scored first on a title query."""
+    store = RawStore(tmp_path)
+    title = "Regulation on residence permits for foreign workers"
+    ref = DocumentRef("eur-lex", "32026R0007", title, date(2026, 12, 1), "eng", "u")
+    store.put(FetchedDocument(ref, PERMITS, "application/xhtml+xml"))
+    corpus = Corpus(store=store)
+    assert corpus.search(title, doc_id="32026R0007")[0].heading == "Preamble", (
+        "the premise: on its own words the preamble outscores the articles"
+    )
+
+    agent = build_agent(
+        llm=scripted(
+            j(maybe_relevant=True, why="y"), j(relevant=False, why="n", confidence="high")
+        ),
+        corpus=corpus,
+        config=AgentConfig(mode="single"),
+    )
+    state = agent.run(
+        {"document_id": "32026R0007", "title": title, "published": "2026-12-01"},
+        COMPANY,
+        thread_id="r1",
+    )
+    headings = [c["heading"] for c in state["context"]]
+    assert headings == ["Article 1", "Article 2", "Preamble"]
+
+
+def test_a_figure_not_in_the_source_is_repaired_before_a_human_sees_it():
+    """A prompt rule against counting did not stop the model; the check does."""
+    llm = scripted(
+        j(maybe_relevant=True, why="y"),
+        j(relevant=True, why="y", confidence="high"),
+        j(brief="Providers must keep 12 documents [32026D2611].", citations=["32026D2611"]),
+        j(brief="Providers must keep documentation [32026D2611].", citations=["32026D2611"]),
+    )
+    out = run_once(build_agent(llm=llm), DOC, COMPANY, thread_id="f1", approve=True)
+
+    assert out["repairs"] == 1
+    assert "12" not in out["brief"]
+    assert out["approved"] is True

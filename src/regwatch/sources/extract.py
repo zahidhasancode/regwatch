@@ -92,6 +92,60 @@ ARTICLE_RE = re.compile(
 )
 
 
+#: BOE XML marks every real heading — "Artículo 3.", "Artículo único.",
+#: "Disposición final primera.", "Primero." in a resolution, "Primera." in an
+#: agreement — as <p class="articulo">, and each annex as <p class="anexo_num">
+#: ("ANEXO I") or <p class="anexo"> ("ANEXO"). Measured on 431 BOE documents
+#: (2026-12-05): 343 mark at least one; the regex found headings in 76. It found
+#: none of the disposiciones or ordinal headings, promoted table cells such as
+#: "Artículo 192." (a cross-reference to another law) into headings, and filed
+#: every annex under the last article before it.
+_BOE_HEADING_TAG = re.compile(r'(<p\s+class="(?:articulo|anexo_num|anexo)"[^>]*>)(\s*)')
+#: Put in front of each marked heading before the text is extracted, and taken
+#: out again after. A private-use character: no published text contains one.
+_MARK = "\ue000"
+
+
+def is_boe_xml(content: str | bytes) -> bool:
+    if isinstance(content, bytes):
+        content = content[:400].decode("utf-8", errors="replace")
+    return "<documento" in content[:400]
+
+
+def boe_text(content: str | bytes) -> tuple[str, list[tuple[int, int, str]]]:
+    """Text of a BOE XML document, and where each heading the publisher marked
+    starts and ends in it.
+
+    The heading paragraphs are tagged before the text is extracted, so each one
+    is found where the publisher put it. Searching the text for the heading's
+    words finds the wrong place: a BOE law's index lists every article heading,
+    word for word, before the articles start. A document that marks no headings
+    gets none — guessing them from the text is what produced the false ones.
+
+    The text is the same as `to_text(content)`; only the positions are added.
+    """
+    if isinstance(content, bytes):
+        content = content.decode("utf-8", errors="replace")
+    marked = to_text(_BOE_HEADING_TAG.sub(lambda m: m.group(1) + m.group(2) + _MARK, content))
+    lines: list[str] = []
+    spans: list[tuple[int, int, str]] = []
+    pos = 0
+    for line in marked.split("\n"):
+        if _MARK in line:
+            heading = line.startswith(_MARK)
+            line = line.replace(_MARK, "").strip(" ")
+            if heading and line:
+                spans.append((pos, pos + len(line), line))
+        if not line and lines and not lines[-1]:
+            continue  # an emptied line: collapse blank runs as to_text does
+        lines.append(line)
+        pos += len(line) + 1
+    text = "\n".join(lines)
+    lead = len(text) - len(text.lstrip())
+    text = text.strip()
+    return text, [(a - lead, b - lead, h) for a, b, h in spans]
+
+
 @dataclass
 class Chunk:
     """One article, or one span of text before the first article."""
@@ -110,10 +164,18 @@ class Chunk:
 
 
 def chunk_by_article(
-    text: str, *, doc_id: str, max_chars: int = 6000, overlap_chars: int = 200
+    text: str,
+    *,
+    doc_id: str,
+    max_chars: int = 6000,
+    overlap_chars: int = 200,
+    spans: list[tuple[int, int, str]] | None = None,
 ) -> list[Chunk]:
     """Split on article boundaries, then split any over-long article on
     paragraphs with a small overlap so a sentence spanning the seam survives.
+
+    `spans`, from `boe_text`, are the publisher's own headings; when given
+    (even empty) they replace the heading pattern. See `chunk_document`.
 
     The heading is kept on every chunk. A chunk reading "the fee is EUR 75"
     with no heading is useless to both the retriever and the reader.
@@ -121,19 +183,18 @@ def chunk_by_article(
     if not text.strip():
         return []
 
-    matches = list(ARTICLE_RE.finditer(text))
+    if spans is None:
+        spans = [(m.start(), m.end(), m.group(0).strip()) for m in ARTICLE_RE.finditer(text)]
     sections: list[tuple[str, str]] = []
 
-    if not matches:
+    if not spans:
         sections.append(("", text))
     else:
-        preamble = text[: matches[0].start()].strip()
+        preamble = text[: spans[0][0]].strip()
         if preamble:
             sections.append(("Preamble", preamble))
-        for i, m in enumerate(matches):
-            start = m.end()
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            heading = m.group(0).strip()
+        for i, (_, start, heading) in enumerate(spans):
+            end = spans[i + 1][0] if i + 1 < len(spans) else len(text)
             body = text[start:end].strip()
             if body:
                 sections.append((heading, body))
@@ -150,6 +211,22 @@ def chunk_by_article(
                 )
             )
     return chunks
+
+
+def chunk_document(
+    content: str | bytes, *, doc_id: str, max_chars: int = 6000, overlap_chars: int = 200
+) -> tuple[str, list[Chunk]]:
+    """Text and chunks from stored content, using the publisher's headings
+    where it marks them. Every caller that chunks a stored document goes
+    through here, so the corpus, the labeller and the crawler agree."""
+    if is_boe_xml(content):
+        text, spans = boe_text(content)
+    else:
+        text, spans = to_text(content), None
+    chunks = chunk_by_article(
+        text, doc_id=doc_id, max_chars=max_chars, overlap_chars=overlap_chars, spans=spans
+    )
+    return text, chunks
 
 
 def _split_long(body: str, *, max_chars: int, overlap_chars: int) -> list[str]:
