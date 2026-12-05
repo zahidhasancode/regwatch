@@ -63,13 +63,18 @@ terraform plan                                  # read this properly
 terraform apply
 ```
 
-Then write the real API key, which Terraform never sees:
+Then write the real API key, which Terraform never sees. `read -s` prompts for it
+silently, so it lands neither on screen nor in shell history:
 
 ```bash
-aws ssm put-parameter --profile <your-profile> \
+read -s K && aws ssm put-parameter --profile <your-profile> \
   --name "$(terraform output -raw api_key_parameter)" \
-  --type SecureString --value "sk-ant-..." --overwrite
+  --type SecureString --value "$K" --overwrite; unset K
 ```
+
+This used to show `--value "sk-ant-..."`, and that example was once pasted in
+verbatim. `scripts/run_agent.py` now refuses a placeholder before the first call
+rather than failing on a 401 inside the run.
 
 And confirm the SNS subscription email, or no alarm will reach you.
 

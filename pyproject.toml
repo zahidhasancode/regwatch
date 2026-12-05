@@ -24,7 +24,9 @@ dependencies = [
 # Kept separate so the telemetry and eval layers stay installable and testable
 # without API keys, a database, or a network.
 agent = [
-    "anthropic>=0.40",
+    # 2.17 is the version the first real run used (2026-12-05). The old floor
+    # of 0.40 was never run against the API.
+    "anthropic>=2.17,<3",
 ]
 dev = [
     "pytest>=8",

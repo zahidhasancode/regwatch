@@ -1,0 +1,75 @@
+{
+  "id": "lexflow-ai",
+  "name": "LexFlow AI: document preparation for migrants' residence paperwork in Spain",
+  "description": [
+    "The project's first real user, and the owner's own company. LexFlow AI",
+    "prepares the documents for residence-permit applications and renewals",
+    "(extranjería) and sells the software that does it. It does not give legal",
+    "advice and does not represent or file for clients: an independent lawyer,",
+    "engaged and paid by the client directly, reviews and files. Its regulatory",
+    "surface is therefore immigration procedure, the protection of the identity",
+    "documents it handles, consumer rules for a service sold online, the AI Act",
+    "for the model it uses, and the line between document preparation and the",
+    "practice of law.",
+    "",
+    "FROZEN ONCE LABELLING STARTS. Every golden label is recorded against a named",
+    "profile, and changing this one silently invalidates every label made under",
+    "it. To change what LexFlow cares about after labelling has begun, add a new",
+    "profile (lexflow-ai-v2) instead of editing this file."
+  ],
+  "version": 2,
+  "created": "2026-12-05",
+  "status": "agreed with the owner on 2026-12-05",
+  "changes": [
+    "v2, 2026-12-05, agreed with the owner before any labelling: added the Catálogo de Ocupaciones de Difícil Cobertura. The first real-model trial triaged it out as a labour-market list; it decides which job offers can get an initial work authorisation without a labour-market test."
+  ],
+  "profile": {
+    "sector": "legal technology",
+    "sub_sector": "document preparation and software for residence-permit applications and renewals",
+    "stage": "pre-launch",
+    "size": "micro",
+    "country": "ES",
+    "region": "Catalonia",
+    "markets": ["ES"],
+    "sells_to": ["consumers"],
+    "customers": "third-country nationals living in Spain who need a residence or work authorisation, or its renewal",
+    "sold_online": true,
+    "provides_legal_services": false,
+    "files_for_clients": false,
+    "legal_model": "prepares documents and sells software only; an independent lawyer, engaged and paid by the client, reviews and files; no money passes between the company and the lawyer",
+    "uses_ai": true,
+    "ai_role": "uses a third-party general-purpose model inside its own product to classify, read and cross-check documents clients upload",
+    "processes_personal_data": true,
+    "personal_data": [
+      "identity documents: passports, NIE and TIE",
+      "civil-status and family documents",
+      "income, tax and social-security records",
+      "criminal-record certificates, where a procedure requires them"
+    ],
+    "data_leaves_eu": "possibly: the AI provider's processing region is not yet decided",
+    "regulated_sectors_served": ["none"],
+    "physical_products": false,
+    "imports_goods": false,
+    "employees_in_other_eu_states": false
+  },
+  "relevant_when": [
+    "residence and work authorisations and their renewals: the Reglamento de Extranjería (RD 1155/2024), its amendments, and court rulings that annul parts of it",
+    "the quarterly Catálogo de Ocupaciones de Difícil Cobertura, which decides which job offers qualify for an initial work authorisation without a labour-market test",
+    "how those procedures run: required documents, application forms, fees (tasas), decision periods, administrative silence, filing channels and appointment systems",
+    "who may file for someone else: representation, powers of attorney (apud acta) and collaborator registers",
+    "filing deadlines clients face: renewal windows, regularisation windows, and deadlines opened or changed by a new rule",
+    "transfers of immigration powers to autonomous communities, such as initial work authorisations, because they change where and how clients file",
+    "data protection for identity documents and criminal-record data: AEPD guidance, decisions and fines, retention, and transfers to an AI provider outside the EU",
+    "consumer and distance-selling rules for a service sold online to individuals: pre-contract information, the right of withdrawal, unfair terms, online payment",
+    "AI Act duties on whoever puts an AI system into use on documents about individuals: transparency to the people affected, AI literacy, and the high-risk categories for migration and identity",
+    "where the line runs between document preparation and the practice of law: Ley de Acceso, the Estatuto General de la Abogacía, professional companies (Ley 2/2007)"
+  ],
+  "not_relevant_when": [
+    "the internal rules of regulated professions it does not practise (bar fees, legal-aid rotas, notaries, procuradores, registrars, health and teaching professions), except where they move the line between document preparation and legal services",
+    "sector rules for industries it does not operate in: energy, transport, agriculture, fisheries, chemicals, pharmaceuticals, finance, telecoms, tobacco, gambling",
+    "trade, customs and product rules on physical goods",
+    "appointments, public-sector job competitions, budgets, grants to named bodies and public procurement notices",
+    "university study plans and the statutes of universities, foundations, sports federations and similar bodies",
+    "rules addressed only to authorities that change nothing an applicant must file, pay or meet"
+  ]
+}

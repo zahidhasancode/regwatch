@@ -63,6 +63,13 @@ class Budget:
         self.calls_made += 1
         self.tokens_used += reply.tokens_in + reply.tokens_out
 
+    def reset(self) -> None:
+        """Start a new run's count. The ceilings are per run: one agent runs
+        many documents, and counting across them stopped the first full-corpus
+        run after its 25th call, with 462 documents never assessed."""
+        self.calls_made = 0
+        self.tokens_used = 0
+
     @property
     def remaining_tokens(self) -> int:
         return max(0, self.max_tokens - self.tokens_used)
@@ -154,6 +161,50 @@ class AnthropicLLM:
             cache_write_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
             stop_reason=getattr(message, "stop_reason", None),
         )
+
+
+# ---------------------------------------------------------------- the API key
+
+#: Values that have been found standing in for a key. The second is the
+#: Terraform placeholder; the third is the example in the docs, which was once
+#: pasted into SSM verbatim and is exactly the kind of mistake this catches.
+PLACEHOLDER_KEYS = frozenset({"", "PLACEHOLDER-SET-ME-WITH-THE-CLI", "sk-ant-..."})
+
+#: The SSM parameter Terraform creates for the key.
+DEFAULT_KEY_PARAMETER = "/regwatch-dev/anthropic_api_key"
+
+
+class ApiKeyError(RuntimeError):
+    """The key is missing or is a placeholder. The message never contains it."""
+
+
+def check_api_key(value: str | None, *, source: str) -> str:
+    """Return the key if it looks like one, else raise without echoing it.
+
+    A placeholder that reaches the provider fails with a 401 deep inside the
+    first run; failing here says where the bad value came from instead.
+    """
+    key = (value or "").strip()
+    if key in PLACEHOLDER_KEYS or "..." in key or not key.startswith("sk-ant-") or len(key) < 40:
+        raise ApiKeyError(
+            f"The Anthropic API key from {source} is missing or a placeholder "
+            f"({len(key)} characters), not a real key."
+        )
+    return key
+
+
+def api_key_from_ssm(name: str = DEFAULT_KEY_PARAMETER, *, client: Any = None) -> str:
+    """Read the key from SSM Parameter Store, where Terraform keeps it.
+
+    `client` is a boto3 SSM client; tests pass a stub. The value is checked
+    before it is returned, so a placeholder never reaches the provider.
+    """
+    if client is None:  # pragma: no cover - needs AWS credentials
+        import boto3
+
+        client = boto3.client("ssm")
+    value = client.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
+    return check_api_key(value, source=f"SSM parameter {name}")
 
 
 # -------------------------------------------------------------------- parsing

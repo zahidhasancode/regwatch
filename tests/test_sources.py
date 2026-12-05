@@ -451,3 +451,103 @@ def test_real_headings_match(line):
     from regwatch.sources.extract import ARTICLE_RE
 
     assert ARTICLE_RE.match(line) is not None
+
+
+# ------------------------------------------------- BOE marks its own headings
+
+BOE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<documento fecha_actualizacion="20261203145601">
+  <metadatos><identificador>BOE-A-2026-1</identificador></metadatos>
+  <texto>
+    <p class="parrafo_2">Artículo 1. Objeto.</p>
+    <p class="parrafo_2">Disposición final primera. Entrada en vigor.</p>
+    <p class="parrafo">El preámbulo explica por qué.</p>
+    <p class="articulo">Artículo 1. Objeto.</p>
+    <p class="parrafo">Este real decreto regula la concesión.</p>
+    <table><tr><td><p class="cuerpo_tabla_izq">Artículo 192.</p></td>
+    <td><p class="cuerpo_tabla_izq">Tasa por solicitud.</p></td></tr></table>
+    <p class="articulo">
+      Disposición final primera. Entrada en vigor.</p>
+    <p class="parrafo">Entra en vigor el día siguiente.</p>
+    <p class="anexo_num">ANEXO I</p>
+    <p class="anexo_tit">Modelo de solicitud</p>
+    <p class="parrafo">Nombre y apellidos.</p>
+  </texto>
+</documento>"""
+
+
+def test_boe_headings_come_from_the_markup_in_document_order():
+    from regwatch.sources.extract import chunk_document
+
+    _, chunks = chunk_document(BOE_XML, doc_id="BOE-A-2026-1")
+    assert [c.heading for c in chunks] == [
+        "Preamble",
+        "Artículo 1. Objeto.",
+        "Disposición final primera. Entrada en vigor.",
+        "ANEXO I",
+    ]
+
+
+def test_a_heading_is_found_where_it_is_marked_not_in_the_index():
+    """A BOE law's index repeats every heading word for word before the
+    articles. Matching the heading's words found the index entry, so each
+    'article' held the next index line and the last one held the whole law."""
+    from regwatch.sources.extract import chunk_document
+
+    _, chunks = chunk_document(BOE_XML, doc_id="BOE-A-2026-1")
+    by = {c.heading: c.text for c in chunks}
+    assert "regula la concesión" in by["Artículo 1. Objeto."]
+    assert "preámbulo" in by["Preamble"] and "Disposición final" in by["Preamble"]
+    assert "Entra en vigor" not in by["Artículo 1. Objeto."]
+
+
+def test_a_table_cell_naming_an_article_is_not_a_heading():
+    """'Artículo 192.' in a fee table cites another law; the regex made it a
+    heading of the document holding it."""
+    from regwatch.sources.extract import chunk_document
+
+    _, chunks = chunk_document(BOE_XML, doc_id="BOE-A-2026-1")
+    assert not any("192" in c.heading for c in chunks)
+    art1 = next(c for c in chunks if c.heading.startswith("Artículo 1"))
+    assert "Artículo 192." in art1.text, "the cell stays in the article it belongs to"
+
+
+def test_an_annex_is_not_filed_under_the_last_article():
+    from regwatch.sources.extract import chunk_document
+
+    _, chunks = chunk_document(BOE_XML, doc_id="BOE-A-2026-1")
+    final = next(c for c in chunks if c.heading.startswith("Disposición final"))
+    annex = next(c for c in chunks if c.heading == "ANEXO I")
+    assert "Nombre y apellidos" in annex.text and "Modelo de solicitud" in annex.text
+    assert "Nombre y apellidos" not in final.text
+
+
+def test_marking_headings_does_not_change_the_text():
+    from regwatch.sources.extract import boe_text
+
+    text, spans = boe_text(BOE_XML)
+    assert text == to_text(BOE_XML)
+    assert all(text[a:b] == heading for a, b, heading in spans)
+    assert boe_text(BOE_XML.encode()) == (text, spans), "bytes and str agree"
+
+
+def test_a_boe_document_that_marks_no_headings_gets_none():
+    """Guessing headings from BOE text is what produced the false ones."""
+    from regwatch.sources.extract import chunk_document
+
+    xml = BOE_XML.replace('class="articulo"', 'class="parrafo"').replace(
+        'class="anexo_num"', 'class="parrafo"'
+    )
+    _, chunks = chunk_document(xml, doc_id="BOE-A-2026-1")
+    assert {c.heading for c in chunks} == {""}
+
+
+def test_xhtml_is_chunked_by_the_heading_pattern_as_before():
+    from regwatch.sources.extract import chunk_document, is_boe_xml
+
+    assert not is_boe_xml(XHTML) and is_boe_xml(BOE_XML.encode())
+    text, chunks = chunk_document(XHTML, doc_id="32026R0001")
+    assert text == to_text(XHTML)
+    assert [c.heading for c in chunks] == [
+        c.heading for c in chunk_by_article(text, doc_id="32026R0001")
+    ]

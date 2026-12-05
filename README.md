@@ -4,23 +4,25 @@
 matters for a given company, and drafts a cited brief that a human approves before
 anything is sent — and measures whether the extra agents were worth it.**
 
-Live on AWS since 29 November 2026. Crawling EUR-Lex and the Spanish BOE on a daily
-schedule. 213 tests, no network in any of them.
+Live on AWS since 29 November 2026, crawling EUR-Lex daily; the Spanish BOE is crawled
+on demand. 277 tests, no network in any of them.
+
+**Since 5 December 2026 the agent runs against a real model** (Claude Haiku 4.5), for its
+first real user. [The first run](#the-first-real-run) covered the whole crawled corpus.
 
 | Measured | |
 |---|---|
 | **Re-crawl transfer** | 2,888,710 bytes → **0**, by sending the stored ETag as `If-None-Match` |
-| **Corpus** | 41 documents · 392 chunks · 2 sources · 2 languages |
+| **Corpus** | 487 documents · 7,764 chunks · 2 sources · 2 languages |
+| **Model cost, first real run** | **$0.0016 per document** · $0.77 for all 487 |
+| **Latency per document** | p50 **1.2 s** · p95 **1.6 s**; 6.9–7.3 s for a document that reaches a brief |
+| **Triage → brief** | 487 documents → 12 past triage → **2 briefs** for a person to approve |
 | **AWS cost** | $0.00 to date |
 
-> **Not yet measured: accuracy, and what a real model costs.** The agent has so far run
-> only against a mock model. The golden set is still being labelled, so this README makes
-> no claim about how often the agent is right. The harness, the graders and the CI gate
-> are built and tested — see [Evaluation](#evaluation) — and the number goes here when
-> real labels exist, not before. The cost of four agents against one is
-> [modelled below](#why-this-exists) from call counts, and the model-token budget (about
-> €1.30/month at the intended volume) is an estimate; both are replaced by real token
-> counts after the first run against a real model.
+> **Not yet measured: accuracy.** The golden set is still being labelled, so this README
+> makes no claim about how often the agent is right, including in the run below. The
+> harness, the graders and the CI gate are built and tested — see
+> [Evaluation](#evaluation) — and the number goes here when real labels exist, not before.
 
 ---
 
@@ -29,25 +31,41 @@ schedule. 213 tests, no network in any of them.
 Most agent projects are demos, and most multi-agent projects never check whether the
 extra agents helped. This one is built to answer the questions an engineering manager
 actually asks: **what does it cost to run, where does the time go, how do you know it is
-right — and did four agents beat one?**
+right — and did the extra agents beat one?**
 
 The same pipeline runs in `single` mode (one generalist assessor) or `specialists` mode
 (a router fans out to domain experts in parallel, and an aggregator reconciles them), so
-the eval harness compares them directly. Cost per document, **modelled, not yet
-measured**: every model call is counted at a fixed 1,000 input and 120 output tokens at
-Claude Haiku 4.5 prices, so these ratios are call counts priced, not observed usage:
-
-| Variant | Assessors | Cost/doc | vs single |
-|---|---|---|---|
-| single | 1 | $0.00480 | 1.00x |
-| routed | 2 | $0.00800 | 1.67x |
-| all specialists | 4 | $0.00960 | 2.00x |
-| all + critic | 4 | $0.01120 | 2.33x |
-
-Real prompts differ in length by step, so the first run against a real model replaces this
-table with measured token counts. **Whether the accuracy justifies the cost is the open
+the eval harness compares them directly. Only the default, routed mode has run against a
+real model so far; the others are measured on the golden set, where the cost each adds can
+sit beside the accuracy it buys. **Whether the accuracy justifies the cost is the open
 question**, and it is answered by the golden set, not by assertion. If one generalist wins,
 that is the finding and it gets published.
+
+### The first real run
+
+On 5 December 2026 the agent ran over everything crawled — 487 documents, 431 from the
+BOE and 56 from EUR-Lex — for LexFlow AI, a pre-launch company that prepares the documents
+for Spanish residence-permit applications. Its profile, including what it says matters to
+it, is [`evals/profiles/lexflow-ai.json`](evals/profiles/lexflow-ai.json). Every step ran on
+`claude-haiku-4-5-20251001`, in routed mode. `python scripts/run_report.py` derives every
+figure below from that run's own records.
+
+| | Documents | Cost/doc | Latency p50 | Latency p95 |
+|---|---|---|---|---|
+| All | 487 | $0.0016 | 1.2 s | 1.6 s |
+| Stopped at triage | 475 | $0.0014 | 1.2 s | 1.5 s |
+| Past triage | 12 | $0.0085 | 3.1 s | 19.1 s\* |
+| Reached a brief | 2 | $0.0154 | 6.9 s | 7.3 s |
+
+The run cost $0.77 for 606,743 input and 33,093 output tokens, 89% of it in triage. Of the
+12 documents triage let through, a specialist judged 10 not relevant; 2 reached the
+approval queue — the transfer of initial work authorisations to Galicia (Real Decreto
+1080/2026) and the quarterly catalogue of hard-to-fill occupations. No brief needed a
+repair and none was dropped for failing its checks. \*One cold start: the first retrieval
+built the search index from S3 in 29.7 s; every later one took under 60 ms.
+
+What these numbers do not say is whether the 475 documents were right to stop at triage,
+or whether the two briefs are correct. That takes labels.
 
 So the instrumentation came first, before the agent. Every run records tokens, cost and
 latency per step, which model served it, how many retries it took, and whether a human
@@ -117,20 +135,20 @@ Kept honest, because the point of this project is that its claims hold up.
 | Metrics — success rate, p50/p95, cost, ablation comparison | **Built**, 13 tests |
 | Eval harness — golden set, graders, failure taxonomy, CI gate | **Built**, runs against a mock agent |
 | Labelling tool — offline, resumable, provenance-tracked | **Built**, 11 tests |
-| Golden set | **Placeholder tasks only** — 30 documents crawled and waiting to be labelled |
+| Golden set | **Placeholder tasks only** — 487 documents crawled and waiting to be labelled |
 | EUR-Lex crawler — SPARQL discovery, content fetch, change detection | **Built**, 23 tests, verified against the live service |
 | Article-aware text extraction and chunking | **Built** |
 | Corpus search — BM25 over article chunks, metadata filters | **Built**, 20 tests |
 | MCP server exposing the corpus as agent tools | **Built**, 12 tests, 6 read-only tools |
 | Agent graph — triage, retrieve, assess, draft, cite-check, repair | **Built**, 34 tests |
-| Multi-agent: router, 4 domain specialists in parallel, aggregator, critic | **Built** |
+| Multi-agent: router, 5 domain specialists in parallel, aggregator, critic | **Built** |
 | Human-in-the-loop approval that pauses the graph | **Built** |
 | BOE crawler (Spanish sources) | **Built**, 14 tests, verified against the live API |
-| Agent worker Lambda | Not built — needs the API key |
+| Agent worker Lambda | Not built — the agent runs locally (`scripts/run_agent.py`) against the real model |
 | Approval queue — web UI, append-only audit trail | **Built**, 25 tests |
 | Delivery (SES) | Not built |
 | AWS infrastructure (Terraform) | **Deployed** to eu-south-2, smoke-tested |
-| Crawler Lambda, daily at 06:30 Madrid | **Live** — SQS-triggered, 13 tests |
+| Crawler Lambda, daily at 06:30 Madrid | **Live** for EUR-Lex — SQS-triggered, 13 tests. The BOE is crawled on demand (`make crawl-boe`), not yet on the schedule |
 | S3 raw store, same key layout as local | **Built**, 11 tests, crawling into the bucket |
 
 ## Running it
@@ -199,6 +217,14 @@ in v2, so v1 examples will not run.
   line, the BOE writes `Artículo 1.<em-space>Objeto.` with the title on the
   same line. Requiring end-of-line after the number found **zero** BOE articles
   and silently produced document-level citations instead of article-level ones.
+- Better than any pattern: the BOE's XML **marks its own headings**,
+  `<p class="articulo">` for articles, disposiciones and the "Primero." of a
+  resolution, `anexo_num`/`anexo` for annexes. Using the markup, BOE documents
+  with real headings went from 76 to 343 of 431. Two traps: a law's index
+  (`parrafo_2`) repeats every heading word for word, so headings are located by
+  marking the paragraph before extracting text, never by searching for their
+  words; and a table cell reading `Artículo 192.` is a cross-reference to
+  another law, not a heading.
 
 ### Notes from working against EUR-Lex
 
