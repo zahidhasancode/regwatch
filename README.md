@@ -159,7 +159,7 @@ make test           # the full suite, no network or API keys needed
 make discover       # what EUR-Lex published recently (one SPARQL query)
 make crawl          # fetch those documents into the content-addressed raw store
 make crawl-boe      # Spanish sources (BOE)
-make label          # label crawled documents into the golden set (offline)
+make label          # label a real run's documents into the golden set, blind (offline)
 make label-stats    # golden set progress
 make agent-mock     # run the agent over crawled documents, no model, no cost
 make approvals      # the approval queue on http://127.0.0.1:8000

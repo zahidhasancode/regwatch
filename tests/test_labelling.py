@@ -134,3 +134,201 @@ def test_loading_a_missing_file_starts_empty(tmp_path):
     g = GoldenSet.load(tmp_path / "nope.json", profile_id="p")
     assert g.tasks == []
     assert g.counts()["total"] == 0
+
+
+# ------------------------------------------------------------ profile guard
+
+
+def test_a_file_holding_another_profiles_labels_is_refused(tmp_path):
+    """On 2026-12-05 a sitting was nearly run against the wrong profile."""
+    import pytest
+
+    from regwatch.evals.labelling import ProfileMismatch
+
+    g = mk_golden(tmp_path)
+    add(g, "a", True)
+    g.save()
+    with pytest.raises(ProfileMismatch):
+        GoldenSet.load(tmp_path / "g.json", profile_id="another-company")
+
+
+def test_a_file_of_placeholders_can_be_claimed_by_any_profile(tmp_path):
+    import json
+
+    path = tmp_path / "g.json"
+    path.write_text(
+        json.dumps({"tasks": [{"id": "p", "tags": ["placeholder"], "input": {}, "expected": {}}]})
+    )
+    assert GoldenSet.load(path, profile_id="lexflow-ai").profile_id == "lexflow-ai"
+
+
+def test_saving_keeps_the_files_comment(tmp_path):
+    import json
+
+    path = tmp_path / "g.json"
+    path.write_text(json.dumps({"_comment": ["why this file exists"], "tasks": []}))
+    g = GoldenSet.load(path, profile_id="p")
+    add(g, "a", True)
+    g.save()
+    assert json.loads(path.read_text())["_comment"] == ["why this file exists"]
+
+
+# --------------------------------------------------------- two writers
+
+
+def test_record_does_not_erase_another_writers_labels(tmp_path):
+    """The labeller and the approval queue write one file. Each used to save
+    its own in-memory copy whole, so the second to save erased the first."""
+    labeller = mk_golden(tmp_path)
+    queue = mk_golden(tmp_path)  # loaded before either writes, like two processes
+
+    labeller.record(**_kw("from-labeller", True))
+    queue.record(**_kw("from-queue", False))
+    labeller.record(**_kw("labeller-again", False))
+
+    final = GoldenSet.load(tmp_path / "g.json", profile_id="test-profile")
+    assert set(final.by_doc_id()) == {"from-labeller", "from-queue", "labeller-again"}
+
+
+def test_provenance_names_profile_version_sha_and_origin(tmp_path):
+    g = mk_golden(tmp_path)
+    g.record(
+        **_kw(
+            "a",
+            True,
+            labelled_by="zahid",
+            profile_version=2,
+            origin="label.py",
+            extra={"queue": {"seed": 7, "position": 3}},
+        )
+    )
+    p = g.by_doc_id()["a"]["provenance"]
+    assert p["labelled_by"] == "zahid"
+    assert p["profile"] == "test-profile"
+    assert p["profile_version"] == 2
+    assert p["sha256"] == "a" * 64
+    assert p["origin"] == "label.py"
+    assert p["queue"] == {"seed": 7, "position": 3}
+
+
+def _kw(doc_id, relevant, **label_kw):
+    return dict(
+        doc_id=doc_id,
+        title=f"Title {doc_id}",
+        published="2026-11-25",
+        source="boe",
+        language="spa",
+        profile=PROFILE,
+        label=Label(doc_id=doc_id, relevant=relevant, **label_kw),
+        sha256="a" * 64,
+    )
+
+
+# ------------------------------------------------------------- run queue
+
+
+def _decisions(kept=3, dropped=20, company="lexflow-ai"):
+    rows = []
+    for i in range(kept):
+        rows.append(
+            {
+                "company": company,
+                "document_id": f"K{i:03d}",
+                "source": "boe",
+                "title": f"kept {i}",
+                "published": "2026-12-01",
+                "outcome": "not_relevant" if i % 2 else "awaiting_approval",
+                "triage": {"maybe_relevant": True, "why": "AGENT REASON"},
+                "brief": "AGENT BRIEF",
+                "verdict": {"relevant": True},
+            }
+        )
+    for i in range(dropped):
+        rows.append(
+            {
+                "company": company,
+                "document_id": f"D{i:03d}",
+                "source": "boe",
+                "title": f"dropped {i}",
+                "published": "2026-12-01",
+                "outcome": "triaged_out",
+                "triage": {"maybe_relevant": False, "why": "AGENT REASON"},
+            }
+        )
+    return rows
+
+
+def test_queue_never_carries_the_agents_decision():
+    from regwatch.evals.labelling import QUEUE_FIELDS, run_queue
+
+    for item in run_queue(_decisions(), profile_id="lexflow-ai", seed=1):
+        assert set(item) <= {*QUEUE_FIELDS, "position"}
+        assert "AGENT" not in repr(item)
+
+
+def test_every_kept_document_is_in_the_first_block_mixed_with_an_equal_sample():
+    from regwatch.evals.labelling import run_queue
+
+    queue = run_queue(_decisions(kept=3, dropped=20), profile_id="lexflow-ai", seed=1)
+    ids = [q["doc_id"] for q in queue]
+    assert len(ids) == 23 and len(set(ids)) == 23
+    first = ids[:6]
+    assert sum(i.startswith("K") for i in first) == 3
+    assert sum(i.startswith("D") for i in first) == 3
+    assert [q["position"] for q in queue] == list(range(1, 24))
+
+
+def test_kept_documents_are_not_simply_put_first():
+    """Position must not reveal the decision: across seeds, a dropped
+    document lands in the first slot some of the time."""
+    from regwatch.evals.labelling import run_queue
+
+    firsts = {
+        run_queue(_decisions(), profile_id="lexflow-ai", seed=s)[0]["doc_id"][0] for s in range(40)
+    }
+    assert firsts == {"K", "D"}
+
+
+def test_queue_is_reproducible_from_the_seed_and_changes_with_it():
+    from regwatch.evals.labelling import run_queue
+
+    def order(seed):
+        return [q["doc_id"] for q in run_queue(_decisions(), profile_id="lexflow-ai", seed=seed)]
+
+    assert order(20261205) == order(20261205)
+    assert order(20261205) != order(1)
+
+
+def test_queue_refuses_a_run_for_another_profile():
+    import pytest
+
+    from regwatch.evals.labelling import run_queue
+
+    with pytest.raises(ValueError):
+        run_queue(_decisions(company="spanish-software-sme"), profile_id="lexflow-ai")
+
+
+def test_a_re_decided_document_keeps_its_last_record(tmp_path):
+    import json
+
+    from regwatch.evals.labelling import read_decisions
+
+    path = tmp_path / "decisions.jsonl"
+    rows = [
+        {"document_id": "A", "outcome": "triaged_out"},
+        {"document_id": "A", "outcome": "not_relevant"},
+        {"document_id": "B", "outcome": "triaged_out"},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    got = {d["document_id"]: d["outcome"] for d in read_decisions(path)}
+    assert got == {"A": "not_relevant", "B": "triaged_out"}
+
+
+def test_pending_in_order_keeps_order_drops_decided_keeps_unsure(tmp_path):
+    from regwatch.evals.labelling import pending_in_order
+
+    g = mk_golden(tmp_path)
+    add(g, "b", True)
+    add(g, "c", None)
+    queue = [{"doc_id": d, "position": i} for i, d in enumerate("abcd", start=1)]
+    assert [q["doc_id"] for q in pending_in_order(queue, g)] == ["a", "c", "d"]

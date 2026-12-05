@@ -45,15 +45,28 @@ def relevance_decision() -> Grader:
     def grade(task, result):
         want = task.get("expected", {}).get("relevant")
         got = result.get("relevant")
+        ended = result.get("outcome")
         if want is None:
             return False, "no_expected_value"
         if got is None:
-            return False, "no_decision"
+            return False, ended if ended == "budget_exceeded" else "no_decision"
         if bool(got) == bool(want):
             return True, None
-        return (False, "false_positive") if got else (False, "false_negative")
+        if got:
+            return False, "false_positive"
+        # A miss, split by where it happened when the agent says so: each
+        # stage has a different fix, and "false_negative" alone names none.
+        return False, MISSED_AT.get(ended, "false_negative")
 
     return grade
+
+
+#: Where a relevant document was lost, by the graph's outcome.
+MISSED_AT = {
+    "triaged_out": "false_negative:triage",
+    "not_relevant": "false_negative:assess",
+    "dropped_ungrounded": "dropped_ungrounded",
+}
 
 
 def cites_sources(min_citations: int = 1, must_include: str | None = None) -> Grader:

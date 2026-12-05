@@ -34,6 +34,7 @@ class Task:
     expected: dict[str, Any] = field(default_factory=dict)
     grader: Any = "relevance_decision"
     tags: list[str] = field(default_factory=list)
+    provenance: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.id, "input": self.input, "expected": self.expected}
@@ -56,6 +57,18 @@ class Report:
             "latency_by_step_ms": {
                 k: round(v, 1) for k, v in self.summary.latency_by_step_ms.items()
             },
+            # Per task, so a rate can be re-cut (by language, by how the task
+            # was sampled) without running the suite again.
+            "outcomes": [
+                {
+                    "task_id": o.task_id,
+                    "passed": o.passed,
+                    "failure_kind": o.failure_kind,
+                    "latency_ms": round(o.latency_ms, 1),
+                    "cost_usd": round(o.cost_usd, 6),
+                }
+                for o in self.outcomes
+            ],
         }
 
 
@@ -69,6 +82,7 @@ def load_tasks(path: str | Path) -> list[Task]:
             expected=t.get("expected", {}),
             grader=t.get("grader", "relevance_decision"),
             tags=t.get("tags", []),
+            provenance=t.get("provenance", {}),
         )
         for t in items
     ]
@@ -80,11 +94,14 @@ def run_suite(
     *,
     variant: str = "baseline",
     on_error: str = "record",
+    abort_on: tuple[type[BaseException], ...] = (),
 ) -> Report:
     """Run every task once and grade it.
 
     `on_error="record"` treats an agent crash as a failed task and keeps going,
     which is what you want for a suite. `on_error="raise"` is for debugging one task.
+    `abort_on` names errors that stop the suite instead, such as a spend cap:
+    recording every later task as a crash would turn a stop into a score.
     """
     from . import graders as graders_mod  # local import keeps the module import-light
 
@@ -102,7 +119,7 @@ def run_suite(
             with rec.run(task.id, variant=variant):
                 result = agent(task.input, rec) or {}
         except Exception as exc:  # noqa: BLE001 — a crash is a data point, not a stop
-            if on_error == "raise":
+            if on_error == "raise" or isinstance(exc, abort_on):
                 raise
             errored = True
             result = {"error": f"{type(exc).__name__}: {exc}"}

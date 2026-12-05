@@ -157,8 +157,21 @@ def test_approving_through_the_ui_records_the_reviewer(client, store):
 
 def test_rejecting_works_too(client, store):
     brief = store.put(mk())
-    client.post(f"/brief/{brief.id}/decide", data={"decision": "rejected", "reviewer": "z"})
-    assert store.get(brief.id).status == "rejected"
+    client.post(
+        f"/brief/{brief.id}/decide",
+        data={"decision": "rejected", "reviewer": "z", "reason": "not_relevant"},
+    )
+    after = store.get(brief.id)
+    assert after.status == "rejected"
+    assert after.reviews[0]["reason"] == "not_relevant"
+
+
+def test_a_rejection_without_a_reason_is_refused(client, store):
+    """The reason is what says whether the document or the brief was wrong."""
+    brief = store.put(mk())
+    r = client.post(f"/brief/{brief.id}/decide", data={"decision": "rejected", "reviewer": "z"})
+    assert r.status_code == 400
+    assert store.get(brief.id).status == "pending"
 
 
 def test_an_unknown_decision_is_refused(client, store):

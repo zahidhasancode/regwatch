@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-agent test lint fmt crawl crawl-boe crawl-s3 discover label label-stats mcp mcp-http agent agent-mock approvals eval eval-ablate report smoke clean
+.PHONY: help install install-agent test lint fmt crawl crawl-boe crawl-s3 discover label label-stats mcp mcp-http agent agent-mock approvals eval eval-ablate report report-real smoke clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -46,15 +46,24 @@ eval-ablate: $(VENV)  ## Run the golden set plus every ablation variant
 report: $(VENV)  ## Run everything and write the report JSON to reports/
 	$(PY) scripts/run_evals.py --ablate --out reports
 
+report-real: $(VENV)  ## Every real-agent variant on the golden set (real cost, capped at 2 USD)
+	$(PY) scripts/run_evals.py --agent real --raw $(RAW) --out reports
+
 clean:  ## Remove the venv and caches
 	rm -rf $(VENV) .pytest_cache
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +
 
-label: $(VENV)  ## Label crawled documents into the golden set (interactive)
-	$(PY) scripts/label.py
+# The run to label and the store holding its documents. Override on the
+# command line: make label RUN=/path/to/decisions.jsonl RAW=/path/to/raw
+PROFILE ?= evals/profiles/lexflow-ai.json
+RUN ?= runs/decisions.jsonl
+RAW ?= raw
+
+label: $(VENV)  ## Label a real run's documents into the golden set, blind (interactive)
+	$(PY) scripts/label.py --profile $(PROFILE) --run $(RUN) --raw $(RAW)
 
 label-stats: $(VENV)  ## Golden set progress
-	$(PY) scripts/label.py --stats
+	$(PY) scripts/label.py --profile $(PROFILE) --run $(RUN) --raw $(RAW) --stats
 
 mcp: $(VENV)  ## Run the MCP server over stdio (for Claude Desktop)
 	$(PY) -m regwatch.mcp.server --raw raw

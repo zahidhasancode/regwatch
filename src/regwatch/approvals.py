@@ -36,6 +36,11 @@ class Review:
     by: str
     at: str = field(default_factory=_now)
     note: str = ""
+    #: Why a brief was rejected, as a slug (see regwatch/evals/feedback.py).
+    reason: str = ""
+    #: What the decision did to the golden set, so the brief's own record
+    #: shows whether its label was kept.
+    golden: str = ""
 
 
 @dataclass
@@ -59,6 +64,12 @@ class PendingBrief:
     cost_usd: float = 0.0
     latency_ms: float = 0.0
     thread_id: str = ""
+    #: The document the brief was made from, exactly: a label made from this
+    #: brief is recorded against these bytes and this version of the profile.
+    source: str = ""
+    language: str = ""
+    sha256: str | None = None
+    profile_version: int | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     created_at: str = field(default_factory=_now)
     status: Status = "pending"
@@ -129,13 +140,22 @@ class ApprovalStore:
         return out
 
     def decide(
-        self, brief_id: str, decision: Decision, *, by: str, note: str = ""
+        self,
+        brief_id: str,
+        decision: Decision,
+        *,
+        by: str,
+        note: str = "",
+        reason: str = "",
+        golden: str = "",
     ) -> PendingBrief | None:
         """Record a decision. Append-only: the previous one is kept."""
         brief = self.get(brief_id)
         if brief is None:
             return None
-        brief.reviews.append(asdict(Review(decision=decision, by=by, note=note)))
+        brief.reviews.append(
+            asdict(Review(decision=decision, by=by, note=note, reason=reason, golden=golden))
+        )
         brief.status = decision
         return self.put(brief)
 
