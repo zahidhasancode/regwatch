@@ -37,6 +37,7 @@ from regwatch.evals.retrieval import (  # noqa: E402
     format_table,
     load_retrieval_tasks,
     run_variants,
+    sample_queries,
 )
 from regwatch.retrieval import BM25, HYBRID_RERANK, VARIANTS, build_retriever  # noqa: E402
 from regwatch.retrieval.settings import (  # noqa: E402
@@ -70,6 +71,13 @@ def main() -> int:
     ap.add_argument("--variants", default="all", help=f"comma list from {', '.join(VARIANTS)}")
     ap.add_argument("--ks", default=",".join(str(k) for k in DEFAULT_KS))
     ap.add_argument("--agent-queries", action="store_true", help="add the agent's own queries")
+    ap.add_argument(
+        "--sample",
+        type=int,
+        metavar="N",
+        help="use N of the agent's queries, spread across sources (paid calls scale with N)",
+    )
+    ap.add_argument("--seed", type=int, default=0, help="seed for --sample")
     ap.add_argument("--max-cost", type=float, default=0.25, metavar="USD")
     ap.add_argument("--out", metavar="DIR", help="write the report JSON here")
     args = ap.parse_args()
@@ -87,8 +95,13 @@ def main() -> int:
     golden = load_retrieval_tasks(args.golden)
     labelled = [t for t in golden if t.labelled]
     tasks = list(labelled)
+    agent_total = 0
     if args.agent_queries:
-        tasks += agent_queries(corpus)
+        queries = agent_queries(corpus)
+        agent_total = len(queries)
+        if args.sample is not None:
+            queries = sample_queries(queries, args.sample, seed=args.seed)
+        tasks += queries
     placeholders = sum(1 for t in golden if "placeholder" in t.tags)
 
     if not labelled:
@@ -131,6 +144,9 @@ def main() -> int:
             "labelled_tasks": len(labelled),
             "placeholder_tasks": placeholders,
             "agent_queries": args.agent_queries,
+            "agent_queries_available": agent_total,
+            "agent_query_sample": args.sample,
+            "sample_seed": args.seed if args.sample is not None else None,
             "variants": [r.to_dict() for r in reports],
         }
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")

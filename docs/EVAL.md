@@ -122,13 +122,18 @@ recall only once its expected citations are labelled:
   itself.
 
 Per variant the report gives recall@1/3/5/10 and MRR over the labelled tasks,
-each with its n; latency p50/p95 and cost per query over every query; and the
-count of queries that fell back to BM25. Each variant is run strictly: if it
-cannot load, or a call fails, it is reported as unavailable rather than scored
-as BM25 under its name. `--agent-queries` adds the query the agent makes for
-every crawled document. Those are unlabelled, so they count for latency and
-cost only. The run refuses to start if its worst-case Bedrock cost is above
+each with its n, and latency p50/p95 and cost per query over every query. Each
+variant is run strictly: if it cannot load, or a call fails after the client's
+retries, it is reported as unavailable rather than scored as BM25 under its
+name. `--agent-queries` adds the query the agent makes for every crawled
+document. Those are unlabelled, so they count for latency and cost only;
+`--sample N` keeps N of them, spread evenly across sources and the same on
+every run. The run refuses to start if its worst-case Bedrock cost is above
 `--max-cost` (default $0.25).
+
+Queries run back to back. Amazon Rerank 1.0 is limited to 20 requests a minute
+in this account, so `hybrid+rerank` over more than about 20 queries is
+throttled, and its p95 then includes the client's retries.
 
 ## Ablation
 

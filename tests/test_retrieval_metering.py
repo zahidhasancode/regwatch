@@ -6,7 +6,12 @@ import json
 
 import pytest
 
-from regwatch.retrieval.metering import MeteredBedrockRuntime, MeteredRerankClient, model_from_arn
+from regwatch.retrieval.metering import (
+    BudgetExceeded,
+    MeteredBedrockRuntime,
+    MeteredRerankClient,
+    model_from_arn,
+)
 from regwatch.telemetry import MemorySink, Recorder, StepKind, UnknownModelError, cost_usd
 from regwatch.telemetry.pricing import SEARCH_UNIT_PRICES, rerank_cost_usd
 from retrieval_fakes import FakeBedrockRuntime, FakeRerankAPI
@@ -89,6 +94,18 @@ def test_a_failed_call_is_not_charged():
         embed(client)
     assert client.meter.calls == 0
     assert client.meter.cost_usd == 0
+
+
+def test_a_budget_stops_calls_once_it_is_spent():
+    fake = FakeBedrockRuntime()
+    one_call = cost_usd(TITAN, tokens_in=4)
+    client = MeteredBedrockRuntime(fake, budget_usd=2.5 * one_call)
+    for _ in range(3):
+        embed(client, "one two three four")
+    with pytest.raises(BudgetExceeded, match="after 3 calls"):
+        embed(client, "one two three four")
+    assert len(fake.requests) == 3, "the refused call never reached Bedrock"
+    assert client.meter.cost_usd < 2.5 * one_call + one_call
 
 
 @pytest.mark.parametrize(("docs", "units"), [(1, 1), (20, 1), (100, 1), (101, 2), (250, 3)])

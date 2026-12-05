@@ -52,17 +52,19 @@ def make_embed_model(
     model: str | None = None,
     dimensions: int | None = None,
     client: Any = None,
+    budget_usd: float | None = None,
 ) -> tuple[BedrockEmbedding, MeteredBedrockRuntime]:
     """A LlamaIndex embedding model on Titan, and the meter counting its tokens.
 
     `model` and `dimensions` default to the settings; a loaded index passes the
     ones it was built with, since a query embedded by a different model is
-    compared against vectors it has nothing in common with.
+    compared against vectors it has nothing in common with. `budget_usd` stops
+    the calls once that much has been spent (see `MeteredBedrockRuntime`).
     """
     raw = client or _client(
         "bedrock-runtime", region=settings.embed_region, profile=settings.profile
     )
-    metered = MeteredBedrockRuntime(raw)
+    metered = MeteredBedrockRuntime(raw, budget_usd=budget_usd)
     embed = BedrockEmbedding(
         model_name=model or settings.embed_model,
         client=metered,

@@ -73,19 +73,33 @@ class Meter:
         return out
 
 
+class BudgetExceeded(RuntimeError):
+    """A metered client refused a call because its budget is spent."""
+
+
 class MeteredBedrockRuntime:
     """A `bedrock-runtime` client whose `invoke_model` counts embedding tokens.
 
     The response body is a stream that can be read once, so it is read here,
     the token count taken from it, and a fresh stream handed back to the caller.
+
+    With `budget_usd`, a call is refused once the reported spend reaches it, so
+    an estimate that was wrong costs at most one call more than the budget,
+    not the whole job.
     """
 
-    def __init__(self, client: Any):
+    def __init__(self, client: Any, *, budget_usd: float | None = None):
         self._client = client
         self.meter = Meter()
+        self.budget_usd = budget_usd
 
     def invoke_model(self, **kwargs: Any) -> dict[str, Any]:
         model = kwargs.get("modelId", "")
+        if self.budget_usd is not None and self.meter.cost_usd >= self.budget_usd:
+            raise BudgetExceeded(
+                f"${self.meter.cost_usd:.6f} spent of a ${self.budget_usd:.4f} budget "
+                f"after {self.meter.calls} calls; stopped before the next one"
+            )
         with paid_step("retrieve:embed", model) as step:
             response = self._client.invoke_model(**kwargs)
             raw = response["body"].read()

@@ -26,6 +26,7 @@ from regwatch.evals.retrieval import (
     reciprocal_rank,
     run_retrieval_suite,
     run_variants,
+    sample_queries,
     task_from_golden,
 )
 from regwatch.retrieval import build_retriever
@@ -119,6 +120,39 @@ def test_agent_queries_are_each_documents_title_scoped_to_it(corpus):
     assert creosote.query == "Regulation on creosote"
     assert creosote.filters == {"doc_id": "32026R2593"}
     assert not creosote.labelled
+    assert creosote.tags == ["eur-lex"]
+
+
+def _tasks(source: str, n: int) -> list[RetrievalTask]:
+    return [RetrievalTask(id=f"{source}-{i:03}", query="q", tags=[source]) for i in range(n)]
+
+
+def test_a_sample_is_spread_across_sources_not_drawn_from_the_largest():
+    tasks = _tasks("boe", 90) + _tasks("eur-lex", 10)
+    picked = sample_queries(tasks, 10)
+    assert len(picked) == 10
+    assert sum(t.tags == ["eur-lex"] for t in picked) == 5
+    assert len({t.id for t in picked}) == 10
+
+
+def test_a_sample_is_reproducible_whatever_the_input_order():
+    tasks = _tasks("boe", 40) + _tasks("eur-lex", 40)
+    first = [t.id for t in sample_queries(tasks, 12, seed=3)]
+    assert first == [t.id for t in sample_queries(list(reversed(tasks)), 12, seed=3)]
+    assert first != [t.id for t in sample_queries(tasks, 12, seed=4)]
+
+
+def test_a_small_source_gives_its_share_to_the_others():
+    picked = sample_queries(_tasks("boe", 20) + _tasks("eur-lex", 2), 8)
+    assert sum(t.tags == ["eur-lex"] for t in picked) == 2
+    assert len(picked) == 8
+
+
+def test_a_sample_larger_than_the_tasks_is_all_of_them():
+    tasks = _tasks("boe", 3)
+    assert sample_queries(tasks, 10) == tasks
+    with pytest.raises(ValueError):
+        sample_queries(tasks, -1)
 
 
 # ------------------------------------------------------------------- suites
@@ -231,6 +265,8 @@ def test_the_script_writes_its_report_and_merges_it_into_latest(tmp_path):
             "--variants",
             "bm25,vector",
             "--agent-queries",
+            "--sample",
+            "2",
             "--out",
             str(out),
         ],
@@ -246,7 +282,9 @@ def test_the_script_writes_its_report_and_merges_it_into_latest(tmp_path):
     latest = json.loads((out / "latest.json").read_text(encoding="utf-8"))
     assert latest["reports"] == ["agent eval"], "the agent eval's section is kept"
     variants = {v["variant"]: v for v in latest["retrieval"]["variants"]}
-    assert variants["bm25"]["n_queries"] == 3
+    assert variants["bm25"]["n_queries"] == 2, "two of the three agent queries"
+    assert latest["retrieval"]["agent_queries_available"] == 3
+    assert latest["retrieval"]["agent_query_sample"] == 2
     assert variants["bm25"]["recall_at_k"] is None
     assert variants["vector"]["status"] == "unavailable"
     assert latest["retrieval"]["labelled_tasks"] == 0

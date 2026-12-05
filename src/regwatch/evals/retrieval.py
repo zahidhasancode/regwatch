@@ -33,6 +33,8 @@ unavailable, never measured on BM25's results under its own name.
 from __future__ import annotations
 
 import json
+import random
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -118,10 +120,38 @@ def agent_queries(corpus: Corpus) -> list[RetrievalTask]:
     scoped to it. Unlabelled, so good for latency and cost, never for recall."""
     return [
         RetrievalTask(
-            id=d["doc_id"], query=d.get("title") or d["doc_id"], filters={"doc_id": d["doc_id"]}
+            id=d["doc_id"],
+            query=d.get("title") or d["doc_id"],
+            filters={"doc_id": d["doc_id"]},
+            tags=[d.get("source") or ""],
         )
         for d in corpus.documents(limit=10**9)
     ]
+
+
+def sample_queries(tasks: Sequence[RetrievalTask], n: int, *, seed: int = 0) -> list[RetrievalTask]:
+    """Up to `n` tasks, spread evenly across sources (the first tag) and
+    reproducible: the same tasks and seed give the same sample, whatever order
+    they came in. Paid calls scale with queries, so a measurement over a large
+    corpus runs on a sample, and the report says so."""
+    if n < 0:
+        raise ValueError("n must be >= 0")
+    if n >= len(tasks):
+        return list(tasks)
+    groups: dict[str, list[RetrievalTask]] = defaultdict(list)
+    for task in sorted(tasks, key=lambda t: t.id):
+        groups[task.tags[0] if task.tags else ""].append(task)
+    rng = random.Random(seed)
+    queues = []
+    for key in sorted(groups):
+        rng.shuffle(groups[key])
+        queues.append(groups[key])
+    picked: list[RetrievalTask] = []
+    while len(picked) < n:
+        for queue in queues:
+            if queue and len(picked) < n:
+                picked.append(queue.pop(0))
+    return picked
 
 
 # ----------------------------------------------------------------- report

@@ -36,11 +36,19 @@ def main() -> int:
     ap.add_argument("--index-dir", default=None, help="where to write the index (default: index)")
     ap.add_argument("--dry-run", action="store_true", help="estimate only; make no paid call")
     ap.add_argument("--yes", action="store_true", help="embed without asking")
+    ap.add_argument(
+        "--max-cost",
+        type=float,
+        default=0.10,
+        metavar="USD",
+        help="stop embedding once this much has been spent (default 0.10)",
+    )
     args = ap.parse_args()
 
     try:
         from regwatch.retrieval.bedrock import make_embed_model
         from regwatch.retrieval.index import build_index, estimate, nodes_from_store
+        from regwatch.retrieval.metering import BudgetExceeded
     except ImportError as exc:
         raise SystemExit(f"{exc}. Install the extra first: make install-retrieval") from exc
 
@@ -56,6 +64,10 @@ def main() -> int:
 
     if args.dry_run:
         return 0
+    if est["cost_estimate_usd"] > args.max_cost:
+        raise SystemExit(
+            f"Estimate ${est['cost_estimate_usd']:.4f} exceeds --max-cost ${args.max_cost:.2f}."
+        )
     if not args.yes:
         answer = input(
             f"Embed {est['chunks']} chunks with {est['model']} for about "
@@ -65,16 +77,21 @@ def main() -> int:
             print("Nothing sent.")
             return 1
 
-    embed_model, meter = make_embed_model(settings)
+    embed_model, meter = make_embed_model(settings, budget_usd=args.max_cost)
     documents = list(store.iter_documents(args.source))
-    manifest = build_index(
-        nodes,
-        embed_model=embed_model,
-        meter=meter,
-        persist_dir=index_dir,
-        settings=settings,
-        documents=documents,
-    )
+    try:
+        manifest = build_index(
+            nodes,
+            embed_model=embed_model,
+            meter=meter,
+            persist_dir=index_dir,
+            settings=settings,
+            documents=documents,
+        )
+    except BudgetExceeded as exc:
+        print(json.dumps({"stopped": str(exc), "usage": meter.meter.as_dict()}, indent=2))
+        print(f"No index written; {index_dir}/ is unchanged.", file=sys.stderr)
+        return 2
     usage = manifest["usage"]
     print(
         f"Wrote {index_dir}/: {manifest['chunks']} chunks, {usage['calls']} calls, "

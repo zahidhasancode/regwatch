@@ -135,6 +135,24 @@ def test_build_writes_a_manifest_that_pins_model_and_corpus(built):
     assert not (built["dir"].parent / "index.building").exists()
 
 
+def test_a_build_over_budget_stops_and_leaves_no_index(store, tmp_path):
+    from regwatch.retrieval.metering import BudgetExceeded
+
+    client = FakeBedrockRuntime()
+    embed_model, meter = make_embed_model(SETTINGS, client=client, budget_usd=1e-9)
+    with pytest.raises(BudgetExceeded):
+        build_index(
+            nodes_from_store(store),
+            embed_model=embed_model,
+            meter=meter,
+            persist_dir=tmp_path / "index",
+            settings=SETTINGS,
+            documents=list(store.iter_documents()),
+        )
+    assert len(client.requests) == 1, "one call over the budget at most"
+    assert not (tmp_path / "index").exists()
+
+
 # ------------------------------------------------------------------- search
 
 
