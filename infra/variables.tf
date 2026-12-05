@@ -109,3 +109,25 @@ variable "raw_ia_transition_days" {
   type        = number
   default     = 30
 }
+
+# ------------------------------------------------------------------------- CI
+
+variable "github_oidc_subject" {
+  description = <<-EOT
+    The repository part of the `sub` claim in GitHub's OIDC tokens for this
+    repository. The CI role trusts this plus `:ref:refs/heads/main`, nothing else.
+
+    Repositories created on GitHub after 15 July 2026 emit the immutable form,
+    with the numeric owner and repository ids after the names, so a deleted and
+    recreated repository of the same name cannot mint matching tokens. Read the
+    current value with:
+      gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix
+  EOT
+  type        = string
+  default     = "repo:zahidhasancode@72700517/regwatch@1484906650"
+
+  validation {
+    condition     = startswith(var.github_oidc_subject, "repo:") && !strcontains(var.github_oidc_subject, "*")
+    error_message = "Must be an exact repo: subject prefix, with no wildcard."
+  }
+}

@@ -45,3 +45,8 @@ output "crawler_function" {
   description = "Invoke manually: aws lambda invoke --function-name <this> --payload '{}' out.json"
   value       = aws_lambda_function.crawler.function_name
 }
+
+output "ci_role_arn" {
+  description = "The role .github/workflows/live.yml assumes. Set the repository variable REGWATCH_CI_ROLE_ARN to this."
+  value       = aws_iam_role.ci.arn
+}
