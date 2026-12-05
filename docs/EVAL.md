@@ -65,6 +65,14 @@ two groups separately.
 The text shown is checked against the sha256 of the version the agent read. A document
 whose stored bytes do not match, or whose version cannot be told, is skipped, not guessed.
 
+**Which passages matter.** A document labelled relevant that has more than one heading gets
+one more question: its headings are listed by number (articles and annexes as the document
+cuts them, plus *Preamble* for the text before the first), and the labeller picks the ones a
+correct answer needs, e.g. `2,4-6`, or presses enter to skip. The picks are stored as
+`expected.relevant_citations`, each `"<doc_id> <heading>"`, and are what retrieval recall is
+scored against; a document-level label alone can only say the right document came back, not
+the right article. Irrelevant documents never carry them.
+
 **The approval queue: labels as a by-product of reading.** Approving a brief in `make
 approvals` records the document as relevant. Rejecting one requires a reason, and the reason
 is the label: *not relevant* makes it a negative; *the brief misstates it* or *it cites the

@@ -116,6 +116,39 @@ def test_labels_a_run_blind_with_full_provenance(tmp_path):
     assert run.exists()
 
 
+def test_a_relevant_document_records_the_passages_that_matter(tmp_path):
+    store, _ = _store(tmp_path)
+    ref = DocumentRef(
+        source="eur-lex",
+        doc_id="D9",
+        title="Regulation D9",
+        published=date(2026, 12, 1),
+        language="eng",
+        url="https://example.invalid",
+    )
+    content = (
+        "<html><body><p>Recitals.</p><p>Article 1</p><p>Scope.</p>"
+        "<p>Article 2</p><p>Filing deadlines.</p><p>Article 3</p><p>Fees.</p></body></html>"
+    )
+    store.put(FetchedDocument(ref=ref, content=content.encode(), content_type="text/html"))
+    _run(tmp_path, {"D9": "awaiting_approval"})
+
+    # yes, a reason, accept the citation, a mistyped pick, then Articles 2 and 3
+    out = _label(tmp_path, "y\nfiling rules\n\n9\n3-4\n")
+    assert out.returncode == 0, out.stderr
+    assert "outside 1-4" in out.stdout
+    assert "  1. Preamble" in out.stdout
+
+    task = json.loads((tmp_path / "golden.json").read_text())["tasks"][0]
+    assert task["expected"] == {
+        "relevant": True,
+        "must_cite": "D9",
+        "relevant_citations": ["D9 Article 2", "D9 Article 3"],
+    }
+    for secret in AGENT_SECRETS:
+        assert secret not in out.stdout
+
+
 def test_the_default_profile_is_lexflow(tmp_path):
     _store(tmp_path)
     _run(tmp_path, {"D1": "triaged_out"})
