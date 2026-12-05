@@ -52,8 +52,8 @@ resource "aws_iam_role" "ci" {
 }
 
 # Exactly what scripts/smoke.py calls, on exactly these resources. Nothing here
-# can change infrastructure, read the API key, or touch anything outside this
-# project. The key is granted when a live check first needs it.
+# can change infrastructure or touch anything outside this project. The one
+# secret it can read is the API key, for the agent check's single model call.
 data "aws_iam_policy_document" "ci" {
   statement {
     sid = "SmokeCanaryObjects"
@@ -107,6 +107,16 @@ data "aws_iam_policy_document" "ci" {
       aws_cloudwatch_metric_alarm.queue_backing_up.arn,
       aws_cloudwatch_metric_alarm.crawler_errors.arn,
     ]
+  }
+
+  statement {
+    sid = "ReadApiKey"
+    # No kms:Decrypt statement: the parameter is encrypted with the AWS managed
+    # key aws/ssm, whose key policy already lets any principal in the account
+    # decrypt through Parameter Store. ReadOwnSecrets in main.tf relies on the
+    # same thing.
+    actions   = ["ssm:GetParameter"]
+    resources = [aws_ssm_parameter.anthropic_api_key.arn]
   }
 }
 

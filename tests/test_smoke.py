@@ -9,11 +9,17 @@ from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 
 import pytest
 
 from regwatch import smoke
-from regwatch.smoke import CheckFailed, Clients, Stack
+from regwatch.agent.llm import ScriptedLLM
+from regwatch.smoke import AgentSmoke, CheckFailed, Clients, Stack
+
+PROFILE = Path(__file__).resolve().parents[1] / "evals" / "profiles" / "lexflow-ai.json"
+REAL_MODEL = "claude-haiku-4-5-20251001"
+TRIAGED_OUT = json.dumps({"maybe_relevant": False, "why": "not for this company"})
 
 ACCOUNT = "123456789012"
 STACK = Stack(account=ACCOUNT, region="eu-south-2")
@@ -151,8 +157,39 @@ def crawl_summary(**overrides):
 
 def stored(s3: FakeS3, doc_id: str = "32026R2593", digest: str = "abc") -> FakeS3:
     s3.objects[f"raw/eur-lex/{doc_id}/latest"] = digest.encode()
-    s3.objects[f"raw/eur-lex/{doc_id}/{digest}.bin"] = b"<html/>"
+    s3.objects[f"raw/eur-lex/{doc_id}/{digest}.bin"] = b"<html><p>Article 1</p></html>"
+    meta = {
+        "source": "eur-lex",
+        "doc_id": doc_id,
+        "sha256": digest,
+        "title": "A regulation on something",
+        "published": "2026-12-01",
+    }
+    s3.objects[f"raw/eur-lex/{doc_id}/{digest}.json"] = json.dumps(meta).encode()
     return s3
+
+
+class FakeSSM:
+    def __init__(self, value: str) -> None:
+        self.value = value
+        self.asked: list[tuple[str, bool]] = []
+
+    def get_parameter(self, *, Name, WithDecryption):  # noqa: N803
+        self.asked.append((Name, WithDecryption))
+        return {"Parameter": {"Value": self.value}}
+
+
+def agent_opts(tmp_path, *, llm=None, cap=0.05, doc_id=None) -> AgentSmoke:
+    if llm is None:
+        llm = ScriptedLLM(replies=[TRIAGED_OUT], model=REAL_MODEL)
+    return AgentSmoke(
+        cap_usd=cap,
+        model="claude-haiku-4-5",
+        profile=PROFILE,
+        trace=tmp_path / "smoke.runs.jsonl",
+        doc_id=doc_id,
+        llm=llm,
+    )
 
 
 def clients(**overrides) -> Clients:
@@ -344,18 +381,38 @@ def test_a_function_error_fails_with_its_message():
 # ------------------------------------------------------------------ runner
 
 
-def test_every_check_runs_and_passes_on_a_healthy_stack():
-    results = smoke.run(STACK, clients(), run_id="run-1", sleep=lambda s: None)
+def test_every_check_runs_and_passes_on_a_healthy_stack(tmp_path):
+    results = smoke.run(
+        STACK, clients(), run_id="run-1", sleep=lambda s: None, agent=agent_opts(tmp_path)
+    )
     assert [r.name for r in results] == list(smoke.CHECKS)
     assert all(r.ok for r in results), [r.line() for r in results]
 
 
-def test_one_failure_does_not_stop_the_others():
+def test_the_agent_runs_on_the_document_the_crawler_confirmed(tmp_path):
+    results = smoke.run(
+        STACK,
+        clients(),
+        run_id="run-1",
+        only=["crawler", "agent"],
+        agent=agent_opts(tmp_path),
+    )
+    assert results[1].ok, results[1].detail
+    assert results[1].detail.startswith("32026R2593 ")
+
+
+def test_one_failure_does_not_stop_the_others(tmp_path):
     class Broken:
         def get_schedule(self, **_):
             raise RuntimeError("AccessDenied")
 
-    results = smoke.run(STACK, clients(scheduler=Broken()), run_id="run-1", sleep=lambda s: None)
+    results = smoke.run(
+        STACK,
+        clients(scheduler=Broken()),
+        run_id="run-1",
+        sleep=lambda s: None,
+        agent=agent_opts(tmp_path),
+    )
     by_name = {r.name: r for r in results}
     assert not by_name["schedule"].ok
     assert by_name["schedule"].detail == "RuntimeError: AccessDenied"
@@ -372,3 +429,72 @@ def test_the_account_id_never_reaches_the_output():
 def test_an_unknown_check_name_is_refused():
     with pytest.raises(ValueError, match="unknown check"):
         smoke.run(STACK, clients(), run_id="run-1", only=["s3", "nope"])
+
+
+# ------------------------------------------------------------------- agent
+
+
+def test_agent_run_records_a_real_model_id_cost_and_latency(tmp_path):
+    opts = agent_opts(tmp_path)
+    detail = smoke.check_agent(STACK, clients(), opts, doc_id="32026R2593")
+    assert f"triaged_out on {REAL_MODEL}: 1 call(s)" in detail
+    assert "(cap $0.05)" in detail
+    written = [json.loads(line) for line in opts.trace.read_text().splitlines()]
+    assert written[-1]["steps"][0]["model"] == REAL_MODEL
+
+
+def test_a_mock_model_fails(tmp_path):
+    opts = agent_opts(tmp_path, llm=ScriptedLLM(replies=[TRIAGED_OUT], model="mock"))
+    with pytest.raises(CheckFailed, match="not a real Claude model id"):
+        smoke.check_agent(STACK, clients(), opts, doc_id="32026R2593")
+
+
+def test_hitting_the_cost_cap_fails_loudly(tmp_path):
+    """A relevant document asks for more calls; the cap stops the second one."""
+    pricey = ScriptedLLM(
+        replies=[json.dumps({"maybe_relevant": True, "why": "maybe"})],
+        model=REAL_MODEL,
+        tokens_in=60_000,  # $0.06 at Haiku 4.5's $1 per million input tokens
+        tokens_out=10,
+    )
+    opts = agent_opts(tmp_path, llm=pricey)
+    with pytest.raises(CheckFailed, match="hit its cap"):
+        smoke.check_agent(STACK, clients(), opts, doc_id="32026R2593")
+    assert len(pricey.prompts) == 1, "no call is made once the cap is reached"
+
+
+def test_one_call_that_overshoots_the_cap_still_fails(tmp_path):
+    pricey = ScriptedLLM(replies=[TRIAGED_OUT], model=REAL_MODEL, tokens_in=60_000, tokens_out=10)
+    with pytest.raises(CheckFailed, match="over the \\$0.05 cap"):
+        smoke.check_agent(STACK, clients(), agent_opts(tmp_path, llm=pricey), doc_id="32026R2593")
+
+
+def test_no_document_to_run_on_fails(tmp_path):
+    with pytest.raises(CheckFailed, match="--agent-doc"):
+        smoke.check_agent(STACK, clients(), agent_opts(tmp_path), doc_id=None)
+
+
+def test_a_document_missing_from_the_bucket_fails(tmp_path):
+    with pytest.raises(CheckFailed, match="not in"):
+        smoke.check_agent(STACK, clients(s3=FakeS3()), agent_opts(tmp_path), doc_id="32026R9999")
+
+
+def test_the_key_is_read_from_ssm_and_never_shown(tmp_path):
+    placeholder = "PLACEHOLDER-SET-ME-WITH-THE-CLI"
+    ssm = FakeSSM(placeholder)
+    opts = agent_opts(tmp_path, doc_id="32026R2593")
+    opts.llm = None
+    results = smoke.run(STACK, clients(ssm=ssm), run_id="run-1", only=["agent"], agent=opts)
+    assert ssm.asked == [("/regwatch-dev/anthropic_api_key", True)]
+    assert not results[0].ok
+    assert placeholder not in results[0].detail
+    assert "placeholder" in results[0].detail
+
+
+def test_the_cost_budget_resets_per_run():
+    budget = smoke.CostBudget(max_cost_usd=0.05)
+    budget.cost_used = 0.05
+    with pytest.raises(smoke.BudgetExceeded):
+        budget.check()
+    budget.reset()
+    budget.check()
