@@ -15,8 +15,8 @@ from regwatch.retrieval.ingest import (  # noqa: E402
     RawStoreLoader,
     load_chunks,
 )
-from regwatch.sources.extract import ARTICLE_RE  # noqa: E402
-from retrieval_fakes import make_store  # noqa: E402
+from regwatch.sources.extract import ARTICLE_RE, chunk_by_article, to_text  # noqa: E402
+from retrieval_fakes import BOE_XML, BOE_XML_ID, add_boe_xml, make_store  # noqa: E402
 
 TWO_SHORT_ARTICLES_AND_A_LONG_ONE = (
     "Preamble text.\n"
@@ -65,6 +65,26 @@ def test_splitter_chunks_are_exactly_the_chunks_bm25_indexes(store):
         for a in corpus.articles(d["doc_id"])
     }
     assert {c.metadata["chunk_id"]: c.page_content for c in chunks} == bm25
+
+
+def test_boe_xml_is_cut_where_the_publisher_marked_headings_as_bm25_cuts_it(store):
+    """BOE marks its headings in the XML, and only the raw XML carries them.
+    The regex alone cuts this document at a table cell; fusion by chunk id
+    would then join unrelated passages."""
+    add_boe_xml(store)
+    chunks = [c for c in load_chunks(store) if c.metadata["doc_id"] == BOE_XML_ID]
+    assert [c.metadata["heading"] for c in chunks] == [
+        "Preamble",
+        "Artículo 1. Objeto.",
+        "Artículo 2. Plazos.",
+        "ANEXO I",
+    ]
+    bm25 = [(a["heading"], a["text"]) for a in Corpus(store=store).articles(BOE_XML_ID)]
+    assert [(c.metadata["heading"], c.page_content) for c in chunks] == bm25
+
+    by_regex = [c.heading for c in chunk_by_article(to_text(BOE_XML), doc_id=BOE_XML_ID)]
+    assert by_regex == ["Preamble", "Artículo 192."], "what the loader used to produce"
+    assert all("heading_spans" not in c.metadata for c in chunks)
 
 
 def test_every_chunk_carries_its_article_heading(store):

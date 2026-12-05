@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -143,17 +144,68 @@ def read_manifest(index_dir: str | Path) -> dict[str, Any]:
     return json.loads((Path(index_dir) / MANIFEST).read_text(encoding="utf-8"))
 
 
+def chunk_digest(chunks: Iterable[tuple[int, str, str]]) -> str:
+    """One document's chunks as one hash: their order, headings and text."""
+    h = hashlib.sha256()
+    for index, heading, text in sorted(chunks):
+        h.update(f"{index}\x00{heading}\x00{text}\x01".encode())
+    return h.hexdigest()
+
+
 class LlamaVectorSearch:
-    """`VectorSearch` over a persisted LlamaIndex index."""
+    """`VectorSearch` over a persisted LlamaIndex index.
+
+    Hybrid retrieval fuses BM25 and vector hits by chunk id, so a chunk id has
+    to mean the same text on both sides. Only documents whose indexed chunks
+    are exactly the corpus's current chunks (same order, headings and text)
+    are searched. A document that changed since the build, or that the corpus
+    now chunks differently, drops out of vector results until the index is
+    rebuilt, and BM25 still finds it. On 2026-12-05 a change to BOE chunking
+    left 83 of 96 indexed BOE documents with different chunks under the same
+    ids; without this check, fusion would have joined unrelated passages.
+    """
 
     def __init__(self, index: VectorStoreIndex, *, manifest: dict[str, Any], corpus: Corpus):
         self.index = index
         self.manifest = manifest
         self.corpus = corpus
         self.model = manifest["embed_model"]
+        by_doc: dict[str, list[tuple[int, str, str]]] = {}
+        for node in index.docstore.docs.values():
+            meta = node.metadata
+            by_doc.setdefault(meta["doc_id"], []).append(
+                (
+                    int(meta["chunk_index"]),
+                    meta.get("heading", ""),
+                    node.get_content(metadata_mode=MetadataMode.NONE),
+                )
+            )
+        self._indexed = {doc: chunk_digest(chunks) for doc, chunks in by_doc.items()}
+        self._checked: tuple[frozenset, list[str], dict[str, int]] | None = None
 
-    def _current_versions(self) -> list[str]:
-        return sorted({str(d.get("sha256")) for d in self.corpus.documents(limit=10**9)})
+    def _verified(self) -> tuple[list[str], dict[str, int]]:
+        """Documents whose indexed chunks match the corpus, and counts of those
+        that do not. Recomputed only when the corpus's versions change."""
+        docs = self.corpus.documents(limit=10**9)
+        key = frozenset((d["doc_id"], str(d.get("sha256"))) for d in docs)
+        if self._checked is None or self._checked[0] != key:
+            ok: list[str] = []
+            counts = {"not_indexed": 0, "stale": 0}
+            for d in docs:
+                doc_id = d["doc_id"]
+                indexed = self._indexed.get(doc_id)
+                if indexed is None:
+                    counts["not_indexed"] += 1
+                    continue
+                current = chunk_digest(
+                    (a["index"], a["heading"], a["text"]) for a in self.corpus.articles(doc_id)
+                )
+                if current == indexed:
+                    ok.append(doc_id)
+                else:
+                    counts["stale"] += 1
+            self._checked = (key, sorted(ok), counts)
+        return self._checked[1], self._checked[2]
 
     def search(
         self,
@@ -165,8 +217,13 @@ class LlamaVectorSearch:
         language: str | None = None,
         doc_id: str | None = None,
     ) -> list[SearchHit]:
+        verified, _ = self._verified()
+        if not verified or (doc_id and doc_id not in verified):
+            # Never drop the check for want of a value: no verified document
+            # means no vector result, not an unfiltered one.
+            return []
         wanted = [
-            ("sha256", FilterOperator.IN, self._current_versions()),
+            ("doc_id", FilterOperator.IN, verified),
             ("published", FilterOperator.GTE, since),
             ("published", FilterOperator.LTE, until),
             ("language", FilterOperator.EQ, language),
@@ -197,14 +254,17 @@ class LlamaVectorSearch:
         )
 
     def stats(self) -> dict[str, Any]:
-        built = self.manifest.get("documents", {})
-        current = {d["doc_id"]: d.get("sha256") for d in self.corpus.documents(limit=10**9)}
+        verified, counts = self._verified()
         return {
             "embed_model": self.model,
             "dimensions": self.manifest.get("dimensions"),
             "chunks": self.manifest.get("chunks"),
             "built_at": self.manifest.get("built_at"),
-            "documents_not_indexed": sum(1 for k, v in current.items() if built.get(k) != v),
+            "documents_indexed": len(verified),
+            # Not searchable by vector: never embedded, or chunked differently
+            # now (changed text, or a changed chunker). `make index` fixes both.
+            "documents_not_indexed": counts["not_indexed"] + counts["stale"],
+            "documents_stale": counts["stale"],
         }
 
 

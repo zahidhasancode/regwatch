@@ -188,6 +188,48 @@ def test_a_document_changed_since_the_build_drops_out_of_vector_results(built, s
     vector = vector_for(built, corpus)
     assert not any(h.doc_id == "32026R2593" for h in vector.search("creosote", limit=10))
     assert vector.stats()["documents_not_indexed"] == 1
+    assert vector.stats()["documents_stale"] == 1
+
+
+def test_a_document_indexed_with_other_chunks_than_the_corpus_is_not_searched(
+    store, corpus, tmp_path
+):
+    """Fusion joins on chunk ids, so an id must mean the same text on both
+    sides. Here one document's chunks were cut differently when indexed (as
+    BOE's were, before its marked headings were used); it is left out."""
+    nodes = nodes_from_store(store)
+    for node in nodes:
+        if node.metadata["doc_id"] == "32026D2611":
+            node.set_content(node.get_content() + " (as an older chunker cut it)")
+    embed_model, meter = make_embed_model(SETTINGS, client=FakeBedrockRuntime())
+    build_index(
+        nodes,
+        embed_model=embed_model,
+        meter=meter,
+        persist_dir=tmp_path / "stale-index",
+        settings=SETTINGS,
+        documents=list(store.iter_documents()),
+    )
+    vector = load_vector_search(
+        tmp_path / "stale-index", corpus=corpus, settings=SETTINGS, client=FakeBedrockRuntime()
+    )
+
+    assert vector.search("artificial intelligence providers", limit=5, doc_id="32026D2611") == []
+    assert not any(h.doc_id == "32026D2611" for h in vector.search("shall", limit=10))
+    assert vector.search("creosote", limit=3)[0].doc_id == "32026R2593"
+    stats = vector.stats()
+    assert (stats["documents_indexed"], stats["documents_stale"]) == (2, 1)
+
+    hybrid = HybridRetriever(corpus, vector).search("artificial intelligence", limit=3)
+    assert hybrid[0].doc_id == "32026D2611", "BM25 still finds it"
+
+
+def test_with_no_document_verified_vector_search_returns_nothing(built, tmp_path):
+    """An empty filter must not become no filter."""
+    from regwatch.sources.base import RawStore
+
+    other = Corpus(store=RawStore(tmp_path / "empty"))
+    assert vector_for(built, other).search("creosote", limit=3) == []
 
 
 def test_query_embedding_is_metered_inside_a_run(built, corpus):

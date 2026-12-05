@@ -8,7 +8,11 @@ interface exists for:
   source, language, published date, BOE section, title and sha256.
 * `ArticleTextSplitter` is a `TextSplitter`, so it composes with any LangChain
   pipeline (`split_documents`, `transform_documents`). The splitting itself is
-  `chunk_by_article`, the existing article-aware chunker, unchanged.
+  `chunk_by_article`, the existing article-aware chunker, unchanged, given the
+  same inputs `Corpus` gives it through `chunk_document`: for BOE XML, the
+  heading positions the publisher marked, which only the raw XML carries. The
+  loader reads them and passes them to the splitter in the metadata, so the
+  vector index and BM25 cut every document into the same chunks.
 
 **Why not a stock LangChain splitter.** `RecursiveCharacterTextSplitter` with
 the article-heading regex as its first separator was tried, and it cannot keep
@@ -37,11 +41,14 @@ from langchain_core.document_loaders import BaseLoader
 from langchain_core.documents import Document
 from langchain_text_splitters import TextSplitter
 
-from ..sources.extract import chunk_by_article, to_text
+from ..sources.extract import boe_text, chunk_by_article, is_boe_xml, to_text
 
 # The corpus's defaults, so the vector index and BM25 see the same chunks.
 MAX_CHUNK_CHARS = 6000
 OVERLAP_CHARS = 200
+#: Metadata key carrying a BOE document's marked heading positions from the
+#: loader to the splitter. Removed there: chunks do not carry it.
+HEADING_SPANS = "heading_spans"
 
 
 def document_metadata(meta: dict[str, Any]) -> dict[str, Any]:
@@ -67,7 +74,9 @@ class RawStoreLoader(BaseLoader):
     """Every current document in a raw store, as plain text with its metadata.
 
     Reads exactly what `Corpus` reads: the `latest` version of each document,
-    through the same `to_text`, skipping documents with no text.
+    extracted as `chunk_document` extracts it, skipping documents with no text.
+    A BOE XML document also carries its marked heading positions (an empty
+    list when it marks none, which means one chunk, not a regex guess).
     """
 
     def __init__(self, store: Any, *, source: str | None = None):
@@ -77,9 +86,16 @@ class RawStoreLoader(BaseLoader):
     def lazy_load(self) -> Iterator[Document]:
         for meta in self.store.iter_documents(self.source):
             content = self.store.get(meta["source"], meta["doc_id"], meta.get("sha256"))
-            text = to_text(content) if content else ""
+            if not content:
+                continue
+            metadata = document_metadata(meta)
+            if is_boe_xml(content):
+                text, spans = boe_text(content)
+                metadata[HEADING_SPANS] = spans
+            else:
+                text = to_text(content)
             if text:
-                yield Document(page_content=text, metadata=document_metadata(meta))
+                yield Document(page_content=text, metadata=metadata)
 
 
 class ArticleTextSplitter(TextSplitter):
@@ -104,8 +120,10 @@ class ArticleTextSplitter(TextSplitter):
         metadatas = metadatas or [{} for _ in texts]
         out: list[Document] = []
         for text, meta in zip(texts, metadatas, strict=True):
+            meta = dict(meta)
+            spans = meta.pop(HEADING_SPANS, None)
             doc_id = str(meta.get("doc_id", ""))
-            for chunk in self._chunks(text, doc_id=doc_id):
+            for chunk in self._chunks(text, doc_id=doc_id, spans=spans):
                 out.append(
                     Document(
                         page_content=chunk.text,
@@ -119,9 +137,13 @@ class ArticleTextSplitter(TextSplitter):
                 )
         return out
 
-    def _chunks(self, text: str, *, doc_id: str):
+    def _chunks(self, text: str, *, doc_id: str, spans: Any = None):
         return chunk_by_article(
-            text, doc_id=doc_id, max_chars=self.max_chars, overlap_chars=self.overlap_chars
+            text,
+            doc_id=doc_id,
+            max_chars=self.max_chars,
+            overlap_chars=self.overlap_chars,
+            spans=spans,
         )
 
 

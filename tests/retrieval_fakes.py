@@ -89,6 +89,45 @@ def make_store(root) -> RawStore:
     return store
 
 
+BOE_XML_ID = "BOE-A-2026-9"
+
+#: A BOE XML document as the API serves it: an index that repeats the article
+#: headings, a table cell that looks like one, and headings the publisher
+#: marked. Cut by the regex alone, it gives different chunks than the corpus.
+BOE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<documento fecha_actualizacion="20261203145601">
+  <metadatos><identificador>BOE-A-2026-9</identificador></metadatos>
+  <texto>
+    <p class="parrafo_2">Artículo 1. Objeto.</p>
+    <p class="parrafo_2">Artículo 2. Plazos.</p>
+    <p class="parrafo">El preámbulo explica la finalidad de la norma.</p>
+    <p class="articulo">Artículo 1. Objeto.</p>
+    <p class="parrafo">Este real decreto regula los sistemas de inteligencia artificial.</p>
+    <table><tr><td><p class="cuerpo_tabla_izq">Artículo 192.</p></td>
+    <td><p class="cuerpo_tabla_izq">Tasa por solicitud.</p></td></tr></table>
+    <p class="articulo">Artículo 2. Plazos.</p>
+    <p class="parrafo">Las solicitudes se presentarán en el plazo de un mes.</p>
+    <p class="anexo_num">ANEXO I</p>
+    <p class="parrafo">Modelo de solicitud.</p>
+  </texto>
+</documento>""".encode()
+
+
+def add_boe_xml(store: RawStore) -> RawStore:
+    """Add `BOE_XML` to a store made by `make_store`."""
+    ref = DocumentRef(
+        "boe",
+        BOE_XML_ID,
+        "Real Decreto sobre sistemas de inteligencia artificial",
+        date(2026, 11, 27),
+        "spa",
+        f"u/{BOE_XML_ID}",
+        meta={"section": "1", "section_name": "Disposiciones generales"},
+    )
+    store.put(FetchedDocument(ref, BOE_XML, "application/xml"))
+    return store
+
+
 # ------------------------------------------------------------- embeddings
 
 
