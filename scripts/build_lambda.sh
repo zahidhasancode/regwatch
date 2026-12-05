@@ -38,7 +38,8 @@ cp -R "$ROOT/src/regwatch" "$STAGE/regwatch"
 # heavy dependencies we deliberately did not install.
 find "$STAGE" -type d -name "__pycache__" -prune -exec rm -rf {} + 2>/dev/null || true
 find "$STAGE" -type d -name "*.dist-info" -prune -exec rm -rf {} + 2>/dev/null || true
-rm -rf "$STAGE/regwatch/mcp" "$STAGE/regwatch/agent" "$STAGE/regwatch/evals" "$STAGE/regwatch/api"
+rm -rf "$STAGE/regwatch/mcp" "$STAGE/regwatch/agent" "$STAGE/regwatch/evals" "$STAGE/regwatch/api" \
+  "$STAGE/regwatch/smoke.py"
 
 echo "Zipping..."
 (cd "$STAGE" && zip -qr "$ZIP" . -x '*.pyc')

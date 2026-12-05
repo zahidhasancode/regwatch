@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-agent test lint fmt crawl crawl-boe crawl-s3 discover label label-stats mcp mcp-http agent agent-mock approvals eval eval-ablate report clean
+.PHONY: help install install-agent test lint fmt crawl crawl-boe crawl-s3 discover label label-stats mcp mcp-http agent agent-mock approvals eval eval-ablate report smoke clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -76,3 +76,6 @@ agent-mock: $(VENV)  ## Same, with no model call and no cost
 
 approvals: $(VENV)  ## Serve the approval queue on http://127.0.0.1:8000
 	$(VENV)/bin/uvicorn regwatch.api.app:app --app-dir src --host 127.0.0.1 --port 8000
+
+smoke: $(VENV)  ## Check the deployed stack end to end; run after every terraform apply
+	$(PY) scripts/smoke.py --json reports/smoke.json

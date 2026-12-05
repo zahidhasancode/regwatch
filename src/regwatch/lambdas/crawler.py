@@ -17,6 +17,12 @@ Two things this handler does that a naive one would not:
 * **A failed document does not fail the crawl.** One regulator returning a 500
   should not discard the other forty-nine documents, so per-document errors are
   counted and logged and the run continues.
+
+It also acknowledges smoke-test canaries, `{"task": "smoke", "id": "..."}`, by
+logging their id and doing nothing else. `scripts/smoke.py` sends one through
+the real path (queue, event source mapping, this function) and waits for that
+log line, which proves the path without the test ever receiving from a queue
+this function consumes.
 """
 
 from __future__ import annotations
@@ -32,6 +38,9 @@ from ..sources.s3store import S3RawStore
 
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
+
+
+SMOKE_TASK = "smoke"
 
 
 class ConfigError(RuntimeError):
@@ -70,6 +79,9 @@ def crawl(
         "not_modified": 0,
         "failed": 0,
         "bytes": 0,
+        # Which documents this run fetched or confirmed unchanged, so a caller
+        # can check them in the bucket rather than trust the counts.
+        "doc_ids": [],
     }
 
     with EurLexSource(language=language, limit=limit) as src:
@@ -91,10 +103,12 @@ def crawl(
 
             if doc is None:
                 summary["not_modified"] += 1
+                summary["doc_ids"].append(ref.doc_id)
                 continue
 
             _, changed = store.put(doc)
             summary["downloaded"] += 1
+            summary["doc_ids"].append(ref.doc_id)
             summary["bytes"] += len(doc.content)
             if changed:
                 summary["changed"] += 1
@@ -138,6 +152,16 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
                 json.dumps({"event": "bad_message", "messageId": message_id, "error": str(exc)})
             )
             failures.append({"itemIdentifier": message_id})
+            continue
+
+        if isinstance(body, dict) and body.get("task") == SMOKE_TASK:
+            # Acknowledge and stop: a smoke test proves the delivery path, and
+            # must not start a crawl every time someone pushes to main.
+            canary = str(body.get("id", ""))[:80]
+            logger.info(
+                json.dumps({"event": "smoke_canary", "id": canary, "messageId": message_id})
+            )
+            results.append({"task": SMOKE_TASK, "id": canary})
             continue
 
         try:

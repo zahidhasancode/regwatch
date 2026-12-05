@@ -20,11 +20,11 @@ aws sts get-caller-identity --profile <your-profile>   # check the account id
 | S3 bucket, versioned, IA after 30 days | Raw documents: fetch once, keep forever | cents |
 | SQS queue + dead-letter queue | A regulator's 500 must not lose a document | free tier |
 | SSM SecureString parameter | API key. Parameter Store is free; Secrets Manager is ~$0.40/secret/month | free |
-| EventBridge schedule | Daily crawl, **disabled** until the Lambda handlers exist | free |
+| EventBridge schedule | Daily crawl, 06:30 Madrid; `var.schedule_enabled` turns it on (it is on) | free |
 | IAM role, least privilege | Scoped to this project's own ARNs | free |
 | CloudWatch log groups, 14-day retention | Retention set explicitly — unset means forever, and forever costs | cents |
 | AWS Budget $10, 30% actual + 100% forecast | Fires *before* the money is spent | free |
-| SNS topic + 2 alarms | DLQ not empty; queue older than 30 minutes | free tier |
+| SNS topic + 3 alarms | DLQ not empty; queue older than 30 minutes; crawler erroring | free tier |
 
 No database yet. Postgres is the one genuinely expensive piece (~€12–15/month
 even at `t4g.micro`), and there is nothing to keep in it until approvals and
@@ -75,6 +75,35 @@ And confirm the SNS subscription email, or no alarm will reach you.
 ```bash
 terraform output env_file >> ../.env
 ```
+
+## After every apply: `make smoke`
+
+`terraform apply` succeeding says the API calls worked, not that the system
+does. Run the smoke test straight after every apply:
+
+```bash
+AWS_PROFILE=<your-profile> make smoke     # from the repository root
+```
+
+It checks the deployed stack end to end and writes `reports/smoke.json`:
+
+| Check | What it does |
+|---|---|
+| `s3` | Puts, reads back and deletes a canary under `smoke/`, deleting the exact version so the versioned bucket keeps nothing |
+| `sqs` | Sends a canary to the work queue and waits for the crawler Lambda to log that it received it: queue, event source mapping and function, the real path |
+| `dlq` | The dead-letter queue is empty |
+| `schedule` | The crawl schedule exists and is `ENABLED` |
+| `alarms` | All three alarms exist and none is in `ALARM` |
+| `crawler` | Invokes the crawler on a one-document window, then finds that document in the bucket |
+
+Each line prints PASS or FAIL with the measured latency, and the command exits
+non-zero if anything failed. It never receives from the work queue: the Lambda
+consumes it, and a test that took messages would race the Lambda and use up a
+real message's retries before the dead-letter queue.
+
+The checks need a crawler built from this repository: the canary and the
+`doc_ids` in the crawl summary are recent. If `sqs` or `crawler` fails with
+"predates", rebuild with `scripts/build_lambda.sh` and apply.
 
 ## Notes
 
