@@ -44,13 +44,16 @@ jobs:
       - name: Assume the CI role through OIDC
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          # A repository variable, not a secret: a role ARN grants nothing on its
-          # own. It keeps the account id out of a public repository.
-          role-to-assume: ${{ vars.REGWATCH_CI_ROLE_ARN }}
+          # A secret only so that GitHub masks it. The runner prints every input
+          # in the step header before mask-aws-account-id can act, and a
+          # variable would put the account id in a public log. A role ARN is not
+          # a credential: it grants nothing without a token the trust policy
+          # accepts, so no credential is stored in GitHub.
+          role-to-assume: ${{ secrets.REGWATCH_CI_ROLE_ARN }}
           aws-region: eu-south-2
           role-session-name: regwatch-live-${{ github.run_id }}
           role-duration-seconds: 900 # the STS minimum
-          mask-aws-account-id: true
+          mask-aws-account-id: true # for anything the action prints afterwards
 
       - name: Smoke test
         shell: bash # with pipefail, so tee cannot hide a failure

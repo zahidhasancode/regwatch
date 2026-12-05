@@ -47,6 +47,6 @@ output "crawler_function" {
 }
 
 output "ci_role_arn" {
-  description = "The role .github/workflows/live.yml assumes. Set the repository variable REGWATCH_CI_ROLE_ARN to this."
+  description = "The role .github/workflows/live.yml assumes. Store it as the repository secret REGWATCH_CI_ROLE_ARN, so GitHub masks it in logs."
   value       = aws_iam_role.ci.arn
 }
