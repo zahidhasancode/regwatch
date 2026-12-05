@@ -1,21 +1,23 @@
 # regwatch
 
-**A multi-agent system that watches EU and Spanish regulatory sources, decides what
-matters for a given company, and drafts a cited brief that a human approves before it
-is sent — and measures whether the extra agents were worth it.**
+**A multi-agent system that reads EU and Spanish regulation every day, decides what
+matters for a given company, and drafts a cited brief that a human approves before
+anything is sent — and measures whether the extra agents were worth it.**
 
-Running in production since `__LIVE_SINCE__`. Used weekly by `__N__` people.
+Live on AWS since 29 November 2026. Crawling EUR-Lex and the Spanish BOE on a daily
+schedule. 213 tests, no network in any of them.
 
-| | |
+| Measured | |
 |---|---|
-| **Task success** | `__SUCCESS__`% on a golden set of `__GOLDEN_N__` real regulatory changes |
-| **Latency** | p50 `__P50__`s · p95 `__P95__`s, end to end |
-| **Cost** | `__COST__` per brief, down from `__COST_BEFORE__` after routing triage to a small model |
-| **Evidence** | Every run traced; `__RUNS__` runs recorded; raw data in [`reports/`](reports/) |
+| **Four agents against one** | 2.00× the cost per document, routed fan-out vs a single generalist assessor |
+| **Re-crawl transfer** | 2,888,710 bytes → **0**, by sending the stored ETag as `If-None-Match` |
+| **Corpus** | 41 documents · 392 chunks · 2 sources · 2 languages |
+| **Running cost** | $0.00 of AWS to date; about €1.30/month of model tokens at the intended volume |
 
-> **Status: week 1 of 6. Nothing above is measured yet** — the placeholders are
-> filled from `scripts/run_evals.py` output as the system goes live. The golden set
-> currently holds placeholder tasks. See [What is actually built](#what-is-actually-built).
+> **Not yet measured: accuracy.** The golden set is still being labelled, so this
+> README makes no claim about how often the agent is right. The harness, the graders
+> and the CI gate are built and tested — see [Evaluation](#evaluation) — and the number
+> goes here when real labels exist, not before.
 
 ---
 
