@@ -37,9 +37,16 @@ def make_mock_agent(
     triage_model: str = "haiku",
     draft_model: str = "sonnet",
     work_ms: float = 0.0,
+    truth: dict[str, bool | None] | None = None,
 ):
     """Build a mock agent. Lower `accuracy` or turn off `self_correct` to produce
-    a variant worth comparing against the baseline."""
+    a variant worth comparing against the baseline.
+
+    `truth` maps document ids to the golden labels, so the mock is right with
+    probability `accuracy` against the real set, which is what makes it a fair
+    test of the plumbing. Without it, a title heuristic stands in, which only
+    ever suited the placeholder tasks.
+    """
 
     def agent(task_input: dict[str, Any], rec: Recorder) -> dict[str, Any]:
         doc_id = str(task_input.get("document_id", "unknown"))
@@ -69,8 +76,12 @@ def make_mock_agent(
                 st.usage(tokens_in=2800, tokens_out=300)
             correct = _stable_unit(doc_id, "retry") < 0.5
 
-        truth = bool(task_input.get("company", {}).get("uses_ai", True))
-        expected_relevant = "fishing" not in str(task_input.get("title", "")).lower() and truth
+        if truth is not None and truth.get(doc_id) is not None:
+            expected_relevant = bool(truth[doc_id])
+        else:
+            uses_ai = bool(task_input.get("company", {}).get("uses_ai", True))
+            title = str(task_input.get("title", "")).lower()
+            expected_relevant = "fishing" not in title and uses_ai
         relevant = expected_relevant if correct else (not expected_relevant)
 
         return {
@@ -81,3 +92,12 @@ def make_mock_agent(
         }
 
     return agent
+
+
+def truth_from(tasks: Any) -> dict[str, bool | None]:
+    """Document id to golden label, for `make_mock_agent(truth=...)`."""
+    return {
+        str(t.input.get("document_id")): t.expected.get("relevant")
+        for t in tasks
+        if t.input.get("document_id")
+    }
