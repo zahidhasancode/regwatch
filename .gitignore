@@ -18,6 +18,10 @@ runs/
 reports/*.json
 !reports/.gitkeep
 
+# The vector index: rebuilt from raw/ with `make index`, and holds its text.
+index/
+index.building/
+
 # Crawled documents. Refetchable, large, and third-party content — the store is
 # content-addressed so nothing is lost by not committing it.
 raw/
