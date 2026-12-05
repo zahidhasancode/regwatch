@@ -89,3 +89,64 @@ def test_missing_bucket_refuses_to_run(monkeypatch):
 def test_bucket_is_read_from_the_environment(monkeypatch):
     monkeypatch.setenv("REGWATCH_BUCKET", "some-bucket")
     assert crawler._bucket() == "some-bucket"
+
+
+def test_a_smoke_canary_is_acknowledged_without_a_crawl(stub_crawl, caplog):
+    """The smoke test proves the queue-to-Lambda path; it must not start a crawl
+    every time someone pushes to main."""
+    caplog.set_level("INFO")
+    canary = {"task": "smoke", "id": "smoke-run-1", "days": 1, "limit": 1}
+    out = crawler.handler(sqs_event(json.dumps(canary)))
+    assert out["batchItemFailures"] == []
+    assert out["results"] == [{"task": "smoke", "id": "smoke-run-1"}]
+    assert stub_crawl == []
+    logged = [json.loads(r.getMessage()) for r in caplog.records]
+    assert {"event": "smoke_canary", "id": "smoke-run-1", "messageId": "m0"} in logged
+
+
+def test_the_summary_names_the_documents_it_handled(monkeypatch):
+    """So the smoke test can look them up in the bucket instead of trusting counts."""
+    from datetime import date
+
+    from regwatch.sources.base import DocumentRef, FetchedDocument
+
+    refs = [
+        DocumentRef("eur-lex", doc_id, "t", date(2026, 12, 1), "eng", f"u/{doc_id}")
+        for doc_id in ("NEW", "SAME", "BROKEN")
+    ]
+
+    class FakeSource:
+        def __init__(self, **_):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def discover(self, since, until):
+            return iter(refs)
+
+        def fetch(self, ref, etag=None):
+            if ref.doc_id == "BROKEN":
+                raise RuntimeError("500")
+            if ref.doc_id == "SAME":
+                return None  # 304 Not Modified
+            return FetchedDocument(ref, b"<html/>", "application/xhtml+xml")
+
+    class FakeStore:
+        def __init__(self, **_):
+            pass
+
+        def current_etag(self, source, doc_id):
+            return None
+
+        def put(self, doc):
+            return "key", True
+
+    monkeypatch.setattr(crawler, "EurLexSource", FakeSource)
+    monkeypatch.setattr(crawler, "S3RawStore", FakeStore)
+    summary = crawler.crawl(bucket="b", days=1, limit=3)
+    assert summary["doc_ids"] == ["NEW", "SAME"]
+    assert (summary["downloaded"], summary["not_modified"], summary["failed"]) == (1, 1, 1)
