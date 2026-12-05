@@ -1,7 +1,16 @@
 from datetime import date
 
+import pytest
+
 from regwatch.evals.harness import load_tasks
-from regwatch.evals.labelling import GoldenSet, Label, pending_documents
+from regwatch.evals.labelling import (
+    GoldenSet,
+    Label,
+    article_choices,
+    parse_picks,
+    pending_documents,
+)
+from regwatch.sources.extract import chunk_document
 
 PROFILE = {"sector": "software", "size": "sme", "country": "ES", "uses_ai": True}
 
@@ -57,6 +66,45 @@ def test_relevant_task_gets_a_citation_grader(tmp_path):
     assert relevant["expected"]["must_cite"] == "32026R0001"
     assert not_relevant["grader"] == "relevance_decision"
     assert "must_cite" not in not_relevant["expected"]
+
+
+def test_relevant_citations_are_kept_for_a_relevant_label_only(tmp_path):
+    g = mk_golden(tmp_path)
+    picks = ["a Article 2", "a Article 5"]
+    add(g, "a", True, must_cite="a", relevant_citations=picks)
+    add(g, "b", False, relevant_citations=["b Article 1"])
+    add(g, "c", True)
+
+    assert g.by_doc_id()["a"]["expected"]["relevant_citations"] == picks
+    assert "relevant_citations" not in g.by_doc_id()["b"]["expected"]
+    assert "relevant_citations" not in g.by_doc_id()["c"]["expected"]
+    g.save()
+    assert load_tasks(g.path), "still loadable by the eval harness"
+
+
+@pytest.mark.parametrize(
+    ("answer", "picks"),
+    [("", []), ("2", [2]), ("2, 4-6", [2, 4, 5, 6]), ("3,1,3", [3, 1]), ("1-1", [1])],
+)
+def test_picks_are_numbers_and_ranges_in_the_order_given(answer, picks):
+    assert parse_picks(answer, 6) == picks
+
+
+@pytest.mark.parametrize("answer", ["0", "7", "x", "2-", "5-3", "1;2"])
+def test_a_pick_outside_the_list_or_not_a_number_is_refused(answer):
+    with pytest.raises(ValueError):
+        parse_picks(answer, 6)
+
+
+def test_article_choices_name_each_heading_once_in_order():
+    body = "Long paragraph. " * 300
+    html = (
+        "<p>Intro.</p><p>Article 1</p><p>Short.</p>"
+        f"<p>Article 2</p><p>{body}</p><p>{body}</p><p>Article 3</p><p>End.</p>"
+    )
+    _, chunks = chunk_document(html.encode(), doc_id="X", max_chars=2000)
+    assert len(chunks) > 4, "article 2 is cut into pieces"
+    assert article_choices(chunks) == ["Preamble", "Article 1", "Article 2", "Article 3"]
 
 
 def test_unsure_is_tagged_so_it_can_be_excluded(tmp_path):
