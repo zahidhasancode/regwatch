@@ -4,6 +4,9 @@ the core CI job, without the retrieval extra, an index, AWS or a network."""
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -269,3 +272,43 @@ async def test_the_mcp_server_still_answers_when_the_variant_cannot_load(tmp_pat
     assert payload["hits"] >= 1
     assert payload["results"][0]["doc_id"] == "32026R2593"
     assert "make index" in payload["retrieval_fallback"][0]
+
+
+def test_run_agent_takes_a_variant_and_falls_back_without_an_index(tmp_path):
+    """`scripts/run_agent.py --retrieval` with the mock model: no key, no AWS."""
+    make_store(tmp_path / "raw")
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        "PATH": "",
+        "REGWATCH_INDEX_DIR": str(tmp_path / "no-index"),
+        "AWS_CONFIG_FILE": str(tmp_path / "none"),
+        "AWS_SHARED_CREDENTIALS_FILE": str(tmp_path / "none"),
+    }
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(root / "scripts/run_agent.py"),
+            "--mock",
+            "--local",
+            "--raw",
+            str(tmp_path / "raw"),
+            "--approvals",
+            str(tmp_path / "approvals"),
+            "--runs",
+            str(tmp_path / "runs.jsonl"),
+            "--decisions",
+            str(tmp_path / "decisions.jsonl"),
+            "--limit",
+            "1",
+            "--retrieval",
+            "hybrid",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=root,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Retrieval: hybrid (answering with BM25: no vector index" in proc.stdout
+    assert (tmp_path / "decisions.jsonl").read_text(encoding="utf-8").strip()
