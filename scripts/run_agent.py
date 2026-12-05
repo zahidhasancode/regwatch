@@ -85,6 +85,9 @@ def decision_record(
         "profile_version": profile.get("version"),
         "document_id": doc["doc_id"],
         "source": doc.get("source"),
+        # The bytes the agent read, so a label can be checked against the
+        # same version. Runs before 2026-12-06 did not record it.
+        "sha256": doc.get("sha256"),
         "title": doc.get("title", ""),
         "published": doc.get("published", ""),
         "outcome": ended,
@@ -246,6 +249,10 @@ def main() -> int:
                 cost_usd=getattr(run, "cost_usd", 0.0) if run else 0.0,
                 latency_ms=getattr(run, "latency_ms", 0.0) if run else 0.0,
                 thread_id=f"{doc['doc_id']}-{profile['id']}",
+                source=doc.get("source") or "",
+                language=doc.get("language") or "",
+                sha256=doc.get("sha256"),
+                profile_version=profile.get("version"),
             )
         )
         print(f"  {'filed ' + pending.id:<18} {doc['doc_id']:<17} {brief_text[:60]}")

@@ -14,17 +14,38 @@ corrupt. The rules this module enforces:
 * **"Unsure" is a real answer.** Forcing a binary on a genuinely borderline
   document produces a label that is worse than no label. Unsure items are kept
   out of the scored set and listed for a second pass.
+* **One profile per file.** A label means "relevant to this company"; mixing
+  two companies' labels in one file makes every rate drawn from it meaningless.
+* **Label blind.** The queue drawn from a run never carries the agent's
+  decision, so the labeller cannot be anchored by it. See `run_queue`.
 """
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
+import random
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
+
+#: The default seed for drawing the queue from a run: the date of the first
+#: real run, so the order can be reproduced from the decisions file alone.
+DEFAULT_SEED = 20261205
+
+#: The fields a queue item may carry. Everything the agent concluded
+#: (outcome, triage, findings, verdict, brief) is left behind on purpose.
+QUEUE_FIELDS = ("doc_id", "source", "title", "published", "sha256")
+
+
+class ProfileMismatch(ValueError):
+    """The golden set holds labels for a different company profile."""
 
 
 @dataclass
@@ -37,6 +58,14 @@ class Label:
     labelled_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     sha256: str | None = None
     seconds_spent: float | None = None
+    #: The version of the profile the label was made against.
+    profile_version: int | None = None
+    #: Where the label came from: "label.py" or "approval-queue".
+    origin: str = "label.py"
+    #: For a rejected brief: why the agent was wrong, as a short slug.
+    failure: str | None = None
+    #: Anything else worth keeping: the queue position and seed, a brief id.
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -52,11 +81,22 @@ class GoldenSet:
 
     @classmethod
     def load(cls, path: str | Path, *, profile_id: str) -> GoldenSet:
+        """Load for editing. Refuses a file that holds another profile's labels.
+
+        On 2026-12-05 a labelling session was nearly run against the wrong
+        profile; this is what stops one file collecting two companies' labels.
+        """
         p = Path(path)
         if not p.exists():
             return cls(path=p, profile_id=profile_id)
         raw = json.loads(p.read_text(encoding="utf-8"))
         tasks = raw["tasks"] if isinstance(raw, dict) else list(raw)
+        held = file_profiles(raw)
+        if held and held != {profile_id}:
+            raise ProfileMismatch(
+                f"{p} holds labels for {', '.join(sorted(held))}, not {profile_id}. "
+                "Label into a separate file (--golden) rather than mixing companies."
+            )
         return cls(
             path=p,
             profile_id=profile_id,
@@ -67,16 +107,51 @@ class GoldenSet:
     def save(self) -> None:
         """Atomic write: a crash mid-save must not truncate the file."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+        payload: dict[str, Any] = {
             "version": self.version,
             "profile": self.profile_id,
             "updated": datetime.now(UTC).isoformat(),
             "counts": self.counts(),
             "tasks": self.tasks,
         }
+        if self.path.exists():
+            # Keep the file's own explanatory comment across saves.
+            try:
+                comment = json.loads(self.path.read_text(encoding="utf-8")).get("_comment")
+            except (json.JSONDecodeError, AttributeError):
+                comment = None
+            if comment:
+                payload = {"_comment": comment, **payload}
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.path)
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        lock = self.path.with_suffix(self.path.suffix + ".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open("w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+    def record(self, **upsert_kwargs: Any) -> str:
+        """Upsert one label and save, safely alongside another writer.
+
+        The labeller and the approval queue write the same file. Each used to
+        hold its own copy in memory and save the whole of it, so whichever
+        saved second silently erased the other's new labels. This takes a
+        lock, re-reads the file, applies the one change, and saves.
+        """
+        with self._locked():
+            fresh = GoldenSet.load(self.path, profile_id=self.profile_id)
+            action = fresh.upsert(**upsert_kwargs)
+            fresh.save()
+            self.tasks = fresh.tasks
+            self.version = fresh.version
+        return action
 
     # --------------------------------------------------------------- queries
 
@@ -161,8 +236,13 @@ class GoldenSet:
                 "labelled_by": label.labelled_by,
                 "labelled_at": label.labelled_at,
                 "profile": self.profile_id,
+                "profile_version": label.profile_version,
+                "sha256": sha256 or label.sha256,
+                "origin": label.origin,
                 "reason": label.reason,
                 "seconds_spent": label.seconds_spent,
+                **({"failure": label.failure} if label.failure else {}),
+                **label.extra,
             },
         }
 
@@ -198,3 +278,101 @@ def pending_documents(
             c for c in candidates if not golden.is_labelled(c["doc_id"]) or c["doc_id"] in unsure
         ]
     return sorted(pending, key=lambda c: str(c.get("published", "")), reverse=True)
+
+
+def file_profiles(raw: Any) -> set[str]:
+    """The profiles a golden-set file holds real labels for.
+
+    Placeholder tasks belong to no profile, so a file holding only those can be
+    claimed by whichever profile labels first.
+    """
+    held: set[str] = set()
+    if isinstance(raw, dict) and raw.get("profile"):
+        held.add(str(raw["profile"]))
+    tasks = raw.get("tasks", []) if isinstance(raw, dict) else list(raw)
+    for t in tasks:
+        if "placeholder" in t.get("tags", []):
+            continue
+        prof = (t.get("provenance") or {}).get("profile")
+        if prof:
+            held.add(str(prof))
+    return held
+
+
+# ------------------------------------------------------------ the run queue
+
+
+def sha256_file(path: str | Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def read_decisions(path: str | Path) -> list[dict[str, Any]]:
+    """The agent's per-document records from a run (`runs/decisions.jsonl`).
+
+    A document decided twice keeps its last record: a re-run appends.
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    with Path(path).open(encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                rec = json.loads(line)
+                latest[rec["document_id"]] = rec
+    return list(latest.values())
+
+
+def kept_by_triage(record: dict[str, Any]) -> bool:
+    """Did the document get past triage? Everything not triaged out did."""
+    return record.get("outcome") != "triaged_out"
+
+
+def run_queue(
+    decisions: Iterable[dict[str, Any]], *, profile_id: str, seed: int = DEFAULT_SEED
+) -> list[dict[str, Any]]:
+    """The order in which to label one run's documents, blind.
+
+    Two groups matter. The documents that got past triage are where the agent
+    made a real call, so they all come early. The documents triage dropped are
+    where a missed obligation would hide, so a random sample of them is needed
+    to measure recall at all: labelling only what the agent kept can find
+    false positives but never a false negative.
+
+    1. Every kept document, plus as many dropped ones drawn at random, are
+       shuffled together into a first block. Putting the kept ones first, in
+       a group, would tell the labeller which the agent kept, which is the
+       anchoring the blind queue exists to prevent.
+    2. The rest of the dropped documents follow in the same random order.
+
+    The draw: dropped documents sorted by id, shuffled with
+    `random.Random(seed)`; the first block is then shuffled with the same
+    generator. The same decisions file and seed give the same queue.
+
+    Each item carries only `QUEUE_FIELDS` and its 1-based `position`: no
+    outcome, triage reason, verdict or brief.
+    """
+    rows = [d for d in decisions if d.get("company") == profile_id]
+    if not rows:
+        raise ValueError(f"no decisions for profile {profile_id!r} in this run")
+
+    kept = sorted((d for d in rows if kept_by_triage(d)), key=lambda d: d["document_id"])
+    dropped = sorted((d for d in rows if not kept_by_triage(d)), key=lambda d: d["document_id"])
+
+    rng = random.Random(seed)
+    rng.shuffle(dropped)
+    first = kept + dropped[: len(kept)]
+    rng.shuffle(first)
+    ordered = first + dropped[len(kept) :]
+
+    out = []
+    for i, d in enumerate(ordered, start=1):
+        item = {k: d.get(k) for k in QUEUE_FIELDS if k != "doc_id"}
+        item["doc_id"] = d["document_id"]
+        item["position"] = i
+        out.append(item)
+    return out
+
+
+def pending_in_order(queue: list[dict[str, Any]], golden: GoldenSet) -> list[dict[str, Any]]:
+    """The queue minus what is already decided, order kept. Unsure items stay."""
+    unsure = set(golden.unsure_ids())
+    return [q for q in queue if not golden.is_labelled(q["doc_id"]) or q["doc_id"] in unsure]

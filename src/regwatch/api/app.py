@@ -11,6 +11,12 @@ a single-reviewer pilot. It is not the right amount for real clients, and the
 banner on the page says so rather than letting anyone assume otherwise. Real
 deployment needs proper sign-in, which is why `reviewer` is recorded on every
 decision: the audit trail is already shaped for it.
+
+**The golden set.** A decision is also a label. With a `GoldenFeed`, approving
+or rejecting a brief writes a golden-set entry (see regwatch/evals/feedback.py),
+and a rejection must say why, because the reason is what classifies the
+failure. The app served by `make approvals` writes to the file named by
+`REGWATCH_GOLDEN` (default `evals/golden/relevance.json`).
 """
 
 from __future__ import annotations
@@ -23,15 +29,29 @@ from fastapi import Cookie, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ..approvals import ApprovalStore, PendingBrief
+from ..evals.feedback import REJECT_REASONS, GoldenFeed, raw_store_resolver
 
 TOKEN_COOKIE = "regwatch_token"
+
+
+def feed_from_env() -> GoldenFeed:
+    """The golden-set writer the served app uses, configured from the
+    environment. The raw store, if present, supplies the sha256 of documents
+    whose briefs were filed before briefs carried it."""
+    return GoldenFeed(
+        os.environ.get("REGWATCH_GOLDEN", "evals/golden/relevance.json"),
+        os.environ.get("REGWATCH_PROFILES", "evals/profiles"),
+        resolve_sha256=raw_store_resolver(os.environ.get("REGWATCH_RAW", "raw")),
+    )
 
 
 def _expected_token() -> str | None:
     return os.environ.get("REGWATCH_APPROVAL_TOKEN") or None
 
 
-def create_app(store: ApprovalStore | None = None) -> FastAPI:
+def create_app(store: ApprovalStore | None = None, feed: GoldenFeed | None = None) -> FastAPI:
+    """`feed=None` records decisions only; pass a `GoldenFeed` to make each one
+    a golden-set entry as well."""
     app = FastAPI(title="regwatch approvals", docs_url=None, redoc_url=None)
     approvals = store or ApprovalStore(os.environ.get("REGWATCH_APPROVALS", "approvals"))
 
@@ -106,18 +126,42 @@ def create_app(store: ApprovalStore | None = None) -> FastAPI:
         decision: str = Form(...),
         reviewer: str = Form(default="unknown"),
         note: str = Form(default=""),
+        reason: str = Form(default=""),
         regwatch_token: str | None = Cookie(default=None),
     ):
         if not authorised(request.query_params.get("token"), regwatch_token):
             return deny()
         if decision not in {"approved", "rejected"}:
             return HTMLResponse(_page("Bad request", "<p>Unknown decision.</p>"), status_code=400)
+        if decision == "rejected" and reason not in REJECT_REASONS:
+            return HTMLResponse(
+                _page(
+                    "Reason needed",
+                    "<p>Pick why you are rejecting it. The reason is what says whether the "
+                    "document was irrelevant or the brief was wrong.</p>"
+                    '<p><a href="javascript:history.back()">&larr; back</a></p>',
+                ),
+                status_code=400,
+            )
+        if decision == "approved":
+            reason = ""
+        by = reviewer or "unknown"
+        # The decision is recorded first: it is the audit trail, and it must
+        # land whether or not the golden set can take the label.
         try:
-            updated = approvals.decide(brief_id, decision, by=reviewer or "unknown", note=note)  # type: ignore[arg-type]
+            updated = approvals.decide(brief_id, decision, by=by, note=note, reason=reason)  # type: ignore[arg-type]
         except ValueError:
             updated = None
         if updated is None:
             return HTMLResponse(_page("Not found", "<p>No such brief.</p>"), status_code=404)
+        if feed is not None:
+            try:
+                result = feed.record(updated, decision, by=by, reason=reason, note=note)
+                message = result.message
+            except Exception as exc:  # noqa: BLE001 - shown on the brief, never lost
+                message = f"not added: {type(exc).__name__}: {exc}"
+            updated.reviews[-1]["golden"] = message
+            approvals.put(updated)
         return RedirectResponse("/", status_code=303)
 
     @app.get("/healthz")
@@ -157,6 +201,10 @@ def _row(b: PendingBrief) -> str:
 
 
 def _detail(b: PendingBrief) -> str:
+    reasons = "".join(
+        f'<option value="{e(slug)}">{e(text)}</option>'
+        for slug, (text, _) in REJECT_REASONS.items()
+    )
     cites = "".join(f"<li><code>{e(c)}</code></li>" for c in b.citations) or "<li>none</li>"
     v = b.verdict or {}
     votes = ""
@@ -181,7 +229,13 @@ def _detail(b: PendingBrief) -> str:
     if b.reviews:
         items = "".join(
             f"<li>{e(r.get('decision'))} by {e(r.get('by'))} at {e(r.get('at'))}"
+            + (
+                f" · {e(REJECT_REASONS.get(r['reason'], (r['reason'],))[0])}"
+                if r.get("reason")
+                else ""
+            )
             + (f" — {e(r.get('note'))}" if r.get("note") else "")
+            + (f'<div class="muted">{e(r.get("golden"))}</div>' if r.get("golden") else "")
             + "</li>"
             for r in b.reviews
         )
@@ -203,10 +257,17 @@ def _detail(b: PendingBrief) -> str:
 
     <form method="post" action="/brief/{e(b.id)}/decide">
       <label>Your name <input name="reviewer" required></label>
+      <label>If rejecting, why
+        <select name="reason">
+          <option value="">(pick one to reject)</option>
+          {reasons}
+        </select></label>
       <label>Note (optional) <input name="note"></label>
       <button name="decision" value="approved" class="ok">Approve</button>
       <button name="decision" value="rejected" class="no">Reject</button>
-    </form>"""
+    </form>
+    <p class="muted">Your decision is also recorded as a golden-set label: approve means
+    this document matters to {e(b.company)}; a rejection is labelled by its reason.</p>"""
 
 
 def _page(title: str, body: str) -> str:
@@ -245,7 +306,7 @@ def _page(title: str, body: str) -> str:
   form {{ margin-top:22px; padding-top:16px; border-top:1px solid var(--line); display:flex;
           gap:10px; align-items:end; flex-wrap:wrap; }}
   label {{ display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }}
-  input {{ padding:7px 9px; border:1px solid var(--line); border-radius:5px;
+  input, select {{ padding:7px 9px; border:1px solid var(--line); border-radius:5px;
            background:var(--bg); color:var(--fg); font-size:14px; }}
   button {{ padding:8px 16px; border-radius:5px; border:1px solid var(--line);
             background:var(--bg); color:var(--fg); font-size:14px; cursor:pointer; }}
@@ -262,4 +323,4 @@ def _page(title: str, body: str) -> str:
 </body></html>"""
 
 
-app = create_app()
+app = create_app(feed=feed_from_env())

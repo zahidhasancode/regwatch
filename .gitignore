@@ -33,3 +33,7 @@ raw/
 
 # Approval queue and traces: local run data, regenerated
 approvals/
+
+# Lock file the labeller and the approval queue share while writing the golden set
+evals/golden/*.lock
+evals/golden/*.tmp

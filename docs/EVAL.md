@@ -31,6 +31,51 @@ Lives in `evals/golden/`. Rules:
 Target size: 200+ real entries. A small clean set beats a large noisy one, so quality of
 labelling comes first.
 
+### Where entries come from
+
+Two routes, both recording the same provenance on every entry: who labelled it, when,
+against which profile and profile version, and which exact bytes (the document's sha256).
+`provenance.origin` says which route it came by.
+
+**`make label`: a real run, labelled blind.** The queue is drawn from a run's
+`runs/decisions.jsonl`, not from whatever is in the local store, because a set drawn from
+documents the agent never saw measures nothing. The order (`run_queue` in
+`src/regwatch/evals/labelling.py`):
+
+1. every document that got past triage, mixed at random with an equal number of documents
+   triage dropped;
+2. then the rest of the dropped documents.
+
+The draw sorts the dropped documents by id and shuffles them with `random.Random(seed)`,
+then shuffles the first block with the same generator. The default seed is `20261205`;
+every label records the seed, its position in the queue and the sha256 of the decisions
+file, so the queue can be rebuilt exactly.
+
+The dropped documents are sampled because labelling only what the agent kept can find a
+false positive but never a false negative. They are mixed into the first block, rather than
+the kept ones going first as a group, because position would then tell the labeller what
+the agent decided. **The labeller is never shown the agent's decision**: not its outcome,
+its triage reason, its specialists' votes or its brief. A label anchored on the agent
+measures agreement with the agent.
+
+Because the kept documents are over-represented (all of them, against a sample of the
+rest), a rate over the whole set is a rate over this sample, not over the run. Report the
+two groups separately.
+
+The text shown is checked against the sha256 of the version the agent read. A document
+whose stored bytes do not match, or whose version cannot be told, is skipped, not guessed.
+
+**The approval queue: labels as a by-product of reading.** Approving a brief in `make
+approvals` records the document as relevant. Rejecting one requires a reason, and the reason
+is the label: *not relevant* makes it a negative; *the brief misstates it* or *it cites the
+wrong source* keep it a positive with the failure recorded; *not sure* keeps it unscored.
+These entries can only ever expose false positives, since every brief in the queue is one
+the agent already kept.
+
+**One profile per file.** A golden-set file holding one company's labels refuses another's,
+and both routes go through a lock that re-reads the file before writing, so the labeller and
+the queue cannot erase each other's entries.
+
 ## Metrics
 
 **Headline, reported in the README:**
@@ -44,6 +89,15 @@ p95 rather than the average, because the average hides exactly the users having 
 - Failure taxonomy — counts by `failure_kind`, ranked. Fix the top bucket, measure, repeat.
 - Cost and latency by step — where the money and the milliseconds actually go
 - Retry count — a rising retry rate is usually the first sign of a degraded upstream
+
+## Running the real agent
+
+`python scripts/run_evals.py --agent real --raw raw --out reports` runs every variant in
+`src/regwatch/evals/real_agent.py` over the golden set, on a real model, and stops before any
+call once `--spend-cap` (default $2.00) is spent. Unsure labels are excluded and counted.
+A document counts as relevant only if a brief reached the approval queue, and a miss is
+reported by where it happened: `false_negative:triage`, `false_negative:assess` or
+`dropped_ungrounded`.
 
 ## Ablation
 
