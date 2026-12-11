@@ -202,6 +202,18 @@ document can contain text that looks like a command.
 Written against MCP Python SDK **2.3** — `FastMCP` was renamed to `MCPServer`
 in v2, so v1 examples will not run.
 
+### Retrieval variants
+
+Search runs as one of four variants, picked with `REGWATCH_RETRIEVAL` (or
+`--retrieval` on the MCP server): `bm25` (the default), `vector`, `hybrid`
+(BM25 and vector fused by reciprocal rank) and `hybrid+rerank`. The three
+beyond BM25 need `make install-retrieval`, an index built with `make index`
+(Titan Text Embeddings V2 on Bedrock; it prints the cost and asks first), and
+AWS credentials. Without any of those, or when Bedrock does not answer, they
+answer with BM25 and say so. `make eval-retrieval` reports each variant
+side by side; how they compare waits on the labelled golden set, so there are
+no figures here yet.
+
 ### Notes from working against the BOE
 
 - The open-data API is `GET /datosabiertos/api/boe/sumario/YYYYMMDD`, one call

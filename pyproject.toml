@@ -39,6 +39,17 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
 ]
+# Step 5's retrieval variants: LangChain ingestion, a LlamaIndex vector index,
+# Bedrock embeddings and reranking. Optional, so the core install and the main
+# CI job stay light; BM25 needs none of it and is what answers without it.
+# Upper bounds because these APIs move: versions verified 2026-12-05.
+retrieval = [
+    "langchain-core>=1.9,<2",
+    "langchain-text-splitters>=1.2,<2",
+    "llama-index-core>=0.14.26,<0.15",
+    "llama-index-embeddings-bedrock>=0.10,<0.11",
+    "llama-index-postprocessor-bedrock-rerank>=0.8,<0.9",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

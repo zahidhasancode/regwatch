@@ -107,6 +107,42 @@ A document counts as relevant only if a brief reached the approval queue, and a 
 reported by where it happened: `false_negative:triage`, `false_negative:assess` or
 `dropped_ungrounded`.
 
+## Retrieval
+
+The four retrieval variants (`bm25`, `vector`, `hybrid`, `hybrid+rerank`) are
+compared on the same golden set by `make eval-retrieval`. A task counts for
+recall only once its expected citations are labelled:
+
+```json
+{
+  "id": "<task id>",
+  "input": {"document_id": "<doc_id>", "title": "...", "query": "optional; else the title"},
+  "expected": {"relevant_citations": ["<doc_id> Article 3", "<other doc_id>"]}
+}
+```
+
+- A citation with an article (`<doc_id> <heading>`) has to match that article.
+  A bare document id matches any chunk of the document.
+- Search is scoped to the task's document unless the task sets
+  `input.retrieval_filters` (the same filters as `search_regulations`).
+- **Only a person labels `relevant_citations`.** A set labelled by a model,
+  then used to score retrieval feeding that model, measures agreement with
+  itself.
+
+Per variant the report gives recall@1/3/5/10 and MRR over the labelled tasks,
+each with its n, and latency p50/p95 and cost per query over every query. Each
+variant is run strictly: if it cannot load, or a call fails after the client's
+retries, it is reported as unavailable rather than scored as BM25 under its
+name. `--agent-queries` adds the query the agent makes for every crawled
+document. Those are unlabelled, so they count for latency and cost only;
+`--sample N` keeps N of them, spread evenly across sources and the same on
+every run. The run refuses to start if its worst-case Bedrock cost is above
+`--max-cost` (default $0.25).
+
+Queries run back to back. Amazon Rerank 1.0 is limited to 20 requests a minute
+in this account, so `hybrid+rerank` over more than about 20 queries is
+throttled, and its p95 then includes the client's retries.
+
 ## Ablation
 
 The headline number says how good it is. Ablation says **what each part is worth**, and

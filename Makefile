@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-agent install-crewai test lint fmt crawl crawl-boe crawl-s3 discover label label-stats mcp mcp-http agent agent-mock agent-mock-crewai approvals eval eval-ablate report report-real smoke clean
+.PHONY: help install install-agent install-crewai install-retrieval test lint fmt crawl crawl-boe crawl-s3 discover label label-stats mcp mcp-http agent agent-mock agent-mock-crewai approvals eval eval-ablate eval-retrieval index index-estimate report report-real smoke clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -22,6 +22,9 @@ install-agent: $(VENV)  ## Install the agent dependencies (langgraph, anthropic,
 
 install-crewai: $(VENV)  ## Add CrewAI, to run the specialist panel as a crew (--crew crewai)
 	$(PIP) install --quiet -e ".[agent,crewai,dev]"
+
+install-retrieval: $(VENV)  ## Install the retrieval variants (LlamaIndex, LangChain, Bedrock)
+	$(PIP) install --quiet -e ".[retrieval,dev]"
 
 test: $(VENV)  ## Run the test suite (no network, no API keys)
 	$(PY) -m pytest
@@ -48,6 +51,16 @@ eval-ablate: $(VENV)  ## Run the golden set plus every ablation variant
 
 report: $(VENV)  ## Run everything and write the report JSON to reports/
 	$(PY) scripts/run_evals.py --ablate --out reports
+	$(PY) scripts/eval_retrieval.py --raw $(RAW) --out reports
+
+eval-retrieval: $(VENV)  ## Each retrieval variant: recall@k and MRR (labelled), latency, cost
+	$(PY) scripts/eval_retrieval.py --raw $(RAW) --agent-queries --out reports
+
+index-estimate: $(VENV)  ## What embedding the corpus would cost; makes no call
+	$(PY) scripts/build_index.py --raw $(RAW) --dry-run
+
+index: $(VENV)  ## Build the vector index on Bedrock (prints the cost and asks first)
+	$(PY) scripts/build_index.py --raw $(RAW)
 
 report-real: $(VENV)  ## Every real-agent variant on the golden set (real cost, capped at 2 USD)
 	$(PY) scripts/run_evals.py --agent real --raw $(RAW) --out reports
