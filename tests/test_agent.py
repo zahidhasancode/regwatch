@@ -8,7 +8,14 @@ from datetime import date
 
 import pytest
 
-from regwatch.agent.graph import AgentConfig, build_agent, outcome, run_once
+from regwatch.agent.graph import (
+    AgentConfig,
+    CrewUnavailable,
+    build_agent,
+    crew_panel,
+    outcome,
+    run_once,
+)
 from regwatch.agent.llm import Budget, FailingLLM, ScriptedLLM, parse_json
 from regwatch.agent.specialists import SPECIALISTS
 from regwatch.corpus import Corpus
@@ -563,6 +570,35 @@ def test_critic_runs_only_when_enabled():
 def test_graph_has_the_multi_agent_nodes():
     nodes = set(build_agent(llm=scripted(*multi_run(1))).get_graph().nodes)
     assert {"specialist", "aggregate", "critic"} <= nodes
+
+
+def test_the_default_panel_is_the_langgraph_fan_out():
+    assert AgentConfig().crew == "langgraph"
+    assert crew_panel("langgraph") is None
+    nodes = set(build_agent(llm=scripted()).get_graph().nodes)
+    assert "specialist" in nodes and "panel" not in nodes
+
+
+def test_a_run_records_which_panel_ran_it():
+    sink = MemorySink()
+    build_agent(llm=scripted(*good_run()), recorder=Recorder(sink)).run(
+        DOC, COMPANY, thread_id="crew-meta"
+    )
+    assert sink.runs[0].meta["crew"] == "langgraph"
+
+
+def test_an_unknown_crew_is_refused():
+    with pytest.raises(ValueError, match="unknown crew"):
+        build_agent(llm=scripted(), config=AgentConfig(crew="autogen"))
+
+
+def test_the_crewai_panel_without_its_extra_says_how_to_install_it():
+    import importlib.util
+
+    if importlib.util.find_spec("crewai") is not None:
+        pytest.skip("CrewAI is installed here; tests/test_crew.py covers the panel")
+    with pytest.raises(CrewUnavailable, match="make install-crewai"):
+        build_agent(llm=scripted(), config=AgentConfig(crew="crewai"))
 
 
 PERMITS = b"""<html><body>
