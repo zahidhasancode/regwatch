@@ -20,6 +20,7 @@ from typing import Any
 
 from ..agent.graph import Agent, AgentConfig, build_agent, initial_state, outcome
 from ..agent.llm import LLM, Budget, BudgetExceeded, LLMReply
+from ..agent.tracing import Tracing
 from ..telemetry import Recorder
 from ..telemetry.pricing import cost_usd
 
@@ -111,12 +112,20 @@ class GraphAgent:
     config: AgentConfig
     corpus: Any = None
     variant: str = "specialists"
+    #: LangSmith tracing, tagged with this variant. Off unless given.
+    tracing: Tracing = field(default_factory=Tracing)
     _built: dict[int, Agent] = field(default_factory=dict, repr=False)
 
     def _agent(self, rec: Recorder) -> Agent:
         agent = self._built.get(id(rec))
         if agent is None:
-            agent = build_agent(llm=self.llm, corpus=self.corpus, recorder=rec, config=self.config)
+            agent = build_agent(
+                llm=self.llm,
+                corpus=self.corpus,
+                recorder=rec,
+                config=self.config,
+                tracing=self.tracing,
+            )
             self._built = {id(rec): agent}
         return agent
 
@@ -133,10 +142,11 @@ class GraphAgent:
         # variant's paused run of the same document.
         thread = f"eval-{self.variant}-{doc_id}-{uuid.uuid4().hex[:8]}"
         try:
-            state = agent.app.invoke(
-                initial_state(document, task_input.get("company", {})),
-                config={"configurable": {"thread_id": thread}},
-            )
+            with agent.traced(doc_id, variant=self.variant):
+                state = agent.app.invoke(
+                    initial_state(document, task_input.get("company", {})),
+                    config={"configurable": {"thread_id": thread}},
+                )
         except BudgetExceeded as exc:
             return {"relevant": None, "outcome": "budget_exceeded", "error": str(exc)}
         return to_result(state)

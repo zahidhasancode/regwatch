@@ -223,6 +223,47 @@ def test_every_crew_call_is_recorded_on_the_run_with_its_tokens():
     assert r.retries == 0
 
 
+def test_a_traced_crew_puts_every_call_and_retry_under_the_panel(langsmith_capture):
+    """LangSmith sees the crew as one panel node, each assessor's call a span
+    under it, CrewAI's own retry included; tagged with the panel, and with the
+    same tokens as the run record."""
+    from regwatch.agent.tracing import reconcile
+
+    trace, session = langsmith_capture
+    sink = MemorySink()
+    config = AgentConfig(crew="crewai", route_all=True)
+    agent = build_agent(
+        llm=PanelModel(fail={"ai-act": 1}), recorder=Recorder(sink), config=config, tracing=trace
+    )
+    agent.run(DOC, COMPANY, thread_id="t", variant="crewai")
+    trace.flush()
+
+    runs = session.runs().values()
+    [panel] = [r for r in runs if r["name"] == "panel"]
+    spans = [r for r in runs if r["name"].startswith("assess:")]
+    assert {s["parent_run_id"] for s in spans} == {panel["id"]}
+    assert sorted(s["name"] for s in spans) == sorted(
+        [f"assess:{slug}" for slug in SPECIALISTS] + ["assess:ai-act"]
+    )
+    [root] = [r for r in runs if r["name"] == "regwatch"]
+    assert {"variant:crewai", "panel:crewai"} <= set(root["tags"])
+    usage = [
+        ((s.get("extra") or {}).get("metadata") or {}).get("usage_metadata") or {} for s in spans
+    ]
+    traced = [
+        {
+            "name": s["name"],
+            **{k: u.get(k) for k in ("input_tokens", "output_tokens", "total_cost")},
+        }
+        for s, u in zip(spans, usage, strict=True)
+    ]
+    assessors = {
+        "steps": [st for st in sink.runs[0].to_dict()["steps"] if st["name"].startswith("assess:")]
+    }
+    assert reconcile(assessors, traced).agrees
+    assert "VERDICT-" not in session.bodies()
+
+
 def test_a_failed_call_is_retried_by_crewai_and_the_retry_is_counted():
     """CrewAI runs a failed task again on its own. LangGraph does not, so the
     difference has to show in the trace rather than vanish into a success."""

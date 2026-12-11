@@ -144,6 +144,7 @@ Kept honest, because the point of this project is that its claims hold up.
 | Multi-agent: router, 5 domain specialists in parallel, aggregator, critic | **Built** |
 | The same specialist panel as a CrewAI crew, switchable with `--crew crewai` | **Built**, 13 tests (run with the `crewai` extra). Not yet measured against the LangGraph panel: that waits on the golden set |
 | Human-in-the-loop approval that pauses the graph | **Built** |
+| LangSmith tracing — optional, redacted, tagged by variant and panel | **Built**, 38 tests (one needs the `crewai` extra). Checked against the live service with a mock run; no real-model run traced yet |
 | BOE crawler (Spanish sources) | **Built**, 14 tests, verified against the live API |
 | Agent worker Lambda | Not built — the agent runs locally (`scripts/run_agent.py`) against the real model |
 | Approval queue — web UI, append-only audit trail | **Built**, 25 tests |
@@ -163,6 +164,7 @@ make crawl-boe      # Spanish sources (BOE)
 make label          # label a real run's documents into the golden set, blind (offline)
 make label-stats    # golden set progress
 make agent-mock     # run the agent over crawled documents, no model, no cost
+                    # LANGSMITH_TRACING=true make agent-mock  traces it to LangSmith
 make install-crewai # optional: CrewAI, to run the specialist panel as a crew
 make agent-mock-crewai  # the same mock run, with the panel run by CrewAI
 make approvals      # the approval queue on http://127.0.0.1:8000
@@ -201,6 +203,79 @@ document can contain text that looks like a command.
 
 Written against MCP Python SDK **2.3** — `FastMCP` was renamed to `MCPServer`
 in v2, so v1 examples will not run.
+
+### Tracing in LangSmith (optional)
+
+Off unless asked for. With it on, each document's run is one trace: the graph's
+nodes, the specialists the router picked running as parallel branches, and one
+LLM span per model call with that call's tokens and cost.
+
+```bash
+export LANGSMITH_TRACING=true             # the switch; nothing else turns it on
+export LANGSMITH_PROJECT=regwatch         # optional, regwatch by default
+# export LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com   # EU accounts only
+python scripts/run_agent.py --limit 2     # or --mock, which traces for free
+python scripts/reconcile_trace.py         # the last traced run against its trace
+```
+
+The key comes from `LANGSMITH_API_KEY` if set, otherwise from the SSM parameter
+`/regwatch-dev/langsmith_api_key` (a SecureString beside the Anthropic key).
+It goes to the client and nowhere else. A switch that is on with no usable key
+stops the run before any document is read. Without the switch no key is read,
+nothing is sent, and the tests, CI and `make agent-mock` need no account.
+
+Runs are tagged `variant:single`, `variant:specialists` or `variant:route_all`
+(from `--single`, the default and `--route-all`; the eval harness tags its other
+variants by name too) and `panel:langgraph` or `panel:crewai` (`--crew`), so
+the ablation can be filtered in the LangSmith UI as well as read from
+`reports/`.
+
+<!-- Screenshot of a real parallel fan-out trace goes here, from the first real traced run. -->
+
+**The run record is still the source of every cost figure.** LangSmith is an
+addition. Each LLM span carries the tokens the provider reported and the cost
+[`telemetry/pricing.py`](src/regwatch/telemetry/pricing.py) derived from them:
+the numbers the run record holds, not LangSmith's own estimate.
+`scripts/reconcile_trace.py` reads a trace back and compares it with its run
+record step by step. On one document of a mock run (fake token counts, the
+live service, 2026-12-12) the eight model calls, 8,000 input and 960 output
+tokens agreed exactly. Where the two can legitimately differ, by design:
+
+- LangSmith counts cache reads and writes inside input tokens; Anthropic, and so
+  the run record's `tokens_in`, does not. The span adds them, so totals agree,
+  but with prompt caching LangSmith's input figure is larger than `tokens_in`.
+- A call that fails is a step with no tokens in the record and an LLM span with
+  an error in the trace. A CrewAI retry is a second span with the same step
+  name, as it is a second step (attempt 2) in the record.
+- Resuming a paused run after approval is a second graph invocation. The record
+  counts it in the same run; the trace puts it under the same root.
+
+**What is sent, and what is not.** Briefs are built from third-party regulatory
+text and a company profile, and LangSmith is a third party. Everything leaves
+through one client, in [`agent/tracing.py`](src/regwatch/agent/tracing.py),
+which passes inputs, outputs and metadata through an allow-list and replaces
+everything else with its size, such as `[redacted: 7342 chars]`.
+
+| Sent | Not sent |
+|---|---|
+| The trace's shape: node and step names, parent and child, timings | The company profile: no field of it, whatever its name |
+| Document id and publication date | The document's title and text, and every retrieved chunk's text |
+| Each retrieved chunk's id, citation and BM25 score | The prompts: system and user, sent as their length only |
+| Each specialist's slug and vote: relevant, confidence, in scope | The model's replies, the reasons it gave, the brief |
+| Verdict counts, outcome, status, number of repairs | The citation check's error details |
+| Tokens and cost per call, the model's name | A failed step's error message: its exception type only |
+| Variant, panel, the regwatch run id, the git revision | The thread id, which names the company |
+| The SDK's runtime info: SDK and Python versions, OS | The `LANGSMITH_*` variables the SDK copies into metadata; the key |
+
+Checked three ways. Tests send runs through the real LangSmith client into a
+session that records instead of sending, with the LexFlow profile and marked
+text, and check the bytes. The scope that turns tracing on also turns it off:
+an agent built without tracing runs with it disabled, even with the SDK's own
+switch in the environment, which would otherwise make LangGraph trace
+everything unredacted. And on 2026-12-12 a mock run was traced to the live
+service and read back: of the 56 runs LangSmith stored, none held any of the
+profile's 29 strings of eight characters or more, any of 442 forty-character
+pieces of the retrieved text and titles, the model's text or the company's id.
 
 ### Notes from working against the BOE
 
@@ -248,6 +323,34 @@ Recorded because each one cost real time to find:
   Overlapping windows are therefore nearly free: a 20-document re-crawl went
   from **2,888,710 bytes to 0**. The crawler sends the validator by default;
   `--no-conditional` turns it off to measure the difference.
+
+### Notes from working against LangSmith
+
+Each found by running it, 2026-12-12, SDK 0.16:
+
+- **LangGraph's approval pause ships the brief in an error.** `interrupt()`
+  ends the approval node with a `GraphInterrupt` whose repr holds the brief and
+  the reasons for it, and the SDK sends a run's error as it is: its
+  `hide_inputs`/`hide_outputs` hooks do not reach it. Only an anonymizer does,
+  and an anonymizer replaces those hooks. regwatch's client overrides the
+  SDK's error hook instead, and a test checks the bytes so an SDK change fails
+  loudly.
+- **An LLM span's tokens are in its metadata**, under `usage_metadata`. The
+  blanket `LANGSMITH_HIDE_METADATA=true` would hide token counts and cost.
+- **The SDK copies every `LANGSMITH_*` and `LANGCHAIN_*` variable** into each
+  run's metadata, keys excepted, and LangGraph adds the thread id. Both are
+  dropped here.
+- **The SDK's switch traces on its own.** With `LANGCHAIN_TRACING_V2=true` (or
+  `LANGSMITH_TRACING=true`) in the environment, LangGraph traces every run,
+  unredacted, through a client nobody configured.
+- **Keys belong to a region.** The US endpoint accepts this project's key; the
+  EU endpoint refuses it. An EU account needs `LANGSMITH_ENDPOINT`.
+- **The docs now trace into "agents"** (`LANGSMITH_AGENT_ID`), but the SDK
+  still takes `LANGSMITH_PROJECT` and creates the project on the first trace.
+- **`list_runs` and `read_run` are deprecated**, to be removed after
+  2027-01-31. Their replacement, `client.runs.query`, is async, takes project
+  ids rather than names, and returns a root run's totals only with
+  `include_subtree_usage`.
 
 ## Evaluation
 
