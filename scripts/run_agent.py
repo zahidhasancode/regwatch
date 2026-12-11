@@ -4,7 +4,9 @@
     python scripts/run_agent.py --limit 5                 # real model, real cost
     python scripts/run_agent.py --limit 5 --mock          # no key, no cost
     python scripts/run_agent.py --limit 5 --mock --crew crewai
+    python scripts/run_agent.py --limit 5 --route-all     # every specialist, no routing
     python scripts/run_agent.py --profile evals/profiles/spanish-software-sme.json
+    LANGSMITH_TRACING=true python scripts/run_agent.py --limit 2   # traced to LangSmith
 
 `--crew` picks the framework that runs the specialist panel: LangGraph's
 fan-out (the default) or a CrewAI crew (needs `make install-crewai`). Nothing
@@ -16,6 +18,12 @@ Terraform created (REGWATCH_ANTHROPIC_KEY_PARAM, default
 call, and a placeholder stops the run instead of failing on a 401 later.
 
 The company is LexFlow AI by default: the project's first real user.
+
+`LANGSMITH_TRACING=true` sends each document's run to LangSmith as one trace,
+tagged with its variant and panel, with the content redacted (see the README).
+Its key comes from LANGSMITH_API_KEY if set, otherwise from SSM
+(REGWATCH_LANGSMITH_KEY_PARAM, default /regwatch-dev/langsmith_api_key). Without
+the switch nothing is sent and no key is read.
 
 Nothing is delivered. The agent stops at the approval node and the brief lands
 in the approval queue, where a person decides. That is the whole point of the
@@ -49,6 +57,7 @@ from regwatch.agent.graph import (  # noqa: E402
     build_agent,
     crew_panel,
     outcome,
+    variant_name,
 )
 from regwatch.agent.llm import (  # noqa: E402
     DEFAULT_KEY_PARAMETER,
@@ -58,6 +67,7 @@ from regwatch.agent.llm import (  # noqa: E402
     api_key_from_ssm,
     check_api_key,
 )
+from regwatch.agent.tracing import Tracing, TracingKeyError  # noqa: E402
 from regwatch.approvals import ApprovalStore, PendingBrief  # noqa: E402
 from regwatch.corpus import Corpus  # noqa: E402
 from regwatch.profiles import company_view, load_profile  # noqa: E402
@@ -86,6 +96,7 @@ def agent_config(args: argparse.Namespace, model: str) -> AgentConfig:
     """
     return AgentConfig(
         mode="single" if args.single else "specialists",
+        route_all=args.route_all,
         crew=args.crew,
         triage_model=model,
         draft_model=model,
@@ -174,7 +185,13 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--s3", default=os.environ.get("REGWATCH_BUCKET"))
     ap.add_argument("--local", action="store_true")
     ap.add_argument("--mock", action="store_true", help="no model call, no cost")
-    ap.add_argument("--single", action="store_true", help="one generalist instead of specialists")
+    variant = ap.add_mutually_exclusive_group()
+    variant.add_argument(
+        "--single", action="store_true", help="one generalist instead of specialists"
+    )
+    variant.add_argument(
+        "--route-all", action="store_true", help="consult every specialist instead of routing"
+    )
     ap.add_argument(
         "--crew",
         choices=["langgraph", "crewai"],
@@ -200,6 +217,12 @@ def main(argv: list[str] | None = None) -> int:
         crew_panel(args.crew)
     except CrewUnavailable as exc:
         raise SystemExit(str(exc)) from None
+    try:
+        tracing = Tracing.from_env()
+    except TracingKeyError as exc:
+        raise SystemExit(
+            f"{exc}\nWrite the real key to SSM, or unset LANGSMITH_TRACING to run untraced."
+        ) from None
 
     if args.s3 and not args.local:
         store = S3RawStore(bucket=args.s3)
@@ -226,8 +249,12 @@ def main(argv: list[str] | None = None) -> int:
     approvals = ApprovalStore(args.approvals)
     rec = Recorder(JsonlSink(args.runs))
 
-    agent = build_agent(llm=llm, corpus=corpus, recorder=rec, config=agent_config(args, llm.model))
+    config = agent_config(args, llm.model)
+    variant = variant_name(config)
+    agent = build_agent(llm=llm, corpus=corpus, recorder=rec, config=config, tracing=tracing)
     print(f"Specialist panel: {args.crew}")
+    print(f"Variant: {variant}")
+    print(f"LangSmith tracing: {tracing.describe()}")
 
     if args.doc:
         wanted = set(args.doc)
@@ -252,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
             },
             company_view(profile),
             thread_id=f"{doc['doc_id']}-{profile['id']}",
+            variant=variant,
         )
 
         run = rec.last_run
@@ -294,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"  {'filed ' + pending.id:<18} {doc['doc_id']:<17} {brief_text[:60]}")
 
+    tracing.flush()
     counts = approvals.counts()
     print("\n" + "  ".join(f"{k} {v}" for k, v in sorted(tally.items())))
     print(f"queue: {counts['pending']} pending, {counts['total']} total")

@@ -133,6 +133,7 @@ def real_agent_factory(args):
         api_key_from_ssm,
         check_api_key,
     )
+    from regwatch.agent.tracing import Tracing, TracingKeyError
     from regwatch.corpus import Corpus
     from regwatch.evals.real_agent import CappedLLM, GraphAgent, variant_config
     from regwatch.sources.base import RawStore
@@ -144,6 +145,11 @@ def real_agent_factory(args):
             os.environ.get("REGWATCH_ANTHROPIC_KEY_PARAM", DEFAULT_KEY_PARAMETER)
         )
     llm = CappedLLM(AnthropicLLM(model=args.model, api_key=key), cap_usd=args.spend_cap)
+    try:
+        # Each variant's runs are tagged with its name in LangSmith.
+        tracing = Tracing.from_env()
+    except TracingKeyError as exc:
+        raise SystemExit(f"{exc}\nUnset LANGSMITH_TRACING to run without tracing.") from None
 
     if args.s3:
         from regwatch.sources.s3store import S3RawStore
@@ -159,9 +165,10 @@ def real_agent_factory(args):
             config=variant_config(variant, model=args.model),
             corpus=corpus,
             variant=variant,
+            tracing=tracing,
         )
 
-    return llm, build
+    return llm, build, tracing
 
 
 def main() -> int:
@@ -263,9 +270,9 @@ def main() -> int:
                 f"Variants {missing} need an optional extra that is not installed: "
                 + ", ".join(f"make install-{NEEDS_EXTRA[n]}" for n in missing)
             )
-        llm, build = real_agent_factory(args)
+        llm, build, tracing = real_agent_factory(args)
         print(f"\nReal agent, {args.model}, {len(tasks)} tasks, variants: {', '.join(names)}")
-        print(f"Spend cap ${args.spend_cap:.2f}.\n")
+        print(f"Spend cap ${args.spend_cap:.2f}. LangSmith tracing: {tracing.describe()}.\n")
         try:
             for r in range(args.repeat):
                 for name in names:
@@ -279,6 +286,8 @@ def main() -> int:
                     )
         except SpendCapReached as exc:
             print(f"\nSTOPPED: {exc}. Completed variants are reported below.", file=sys.stderr)
+        finally:
+            tracing.flush()
         spent = {"usd": round(llm.spent_usd, 6), "calls": llm.calls, "cap_usd": args.spend_cap}
 
     if not reports:

@@ -18,6 +18,11 @@ dependencies = [
     "mcp>=2.3",
     "langgraph>=1.0",
     "boto3>=1.35",
+    # Optional tracing (agent/tracing.py). It comes with langgraph anyway; named
+    # because regwatch imports it, at the version the redaction was checked on.
+    # The redaction overrides one of the client's hooks, so a major version is
+    # not assumed to keep it: the tests check the bytes sent.
+    "langsmith>=0.16.2,<1",
 ]
 
 [project.optional-dependencies]
