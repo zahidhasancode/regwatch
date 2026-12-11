@@ -26,6 +26,12 @@ compares one agent against many over an identical pipeline. Whether the
 specialists earn their extra calls is a question for the numbers, not for this
 docstring.
 
+`crew="crewai"` swaps the fan-out for one `panel` node that runs the same
+specialists as a CrewAI crew (see crew.py), between the same retrieve and the
+same aggregate. The router, the prompts' content, the finding shape and the
+vote count are shared, so the two runs differ only in the framework running the
+assessors.
+
 Two things are structural rather than configurable:
 
 **The agent cannot send.** There is no delivery node and no send tool. Approval
@@ -47,6 +53,7 @@ from __future__ import annotations
 import json
 import operator
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -59,8 +66,10 @@ from ..profiles import CRITERIA_RULE
 from ..telemetry import Recorder, StepKind
 from .figures import ungrounded_figures
 from .llm import LLM, Budget, BudgetExceeded, parse_json
-from .specialists import GENERALIST, SPECIALISTS, AggregationPolicy, candidates
+from .specialists import GENERALIST, SPECIALISTS, AggregationPolicy, candidates, finding
 from .specialists import aggregate as aggregate_findings
+
+Crew = Literal["langgraph", "crewai"]
 
 MAX_REPAIRS = 1
 ARTICLE_RE = re.compile(r"\b(?:Article|Artículo)\s+(\d+[a-z]?)", re.IGNORECASE)
@@ -167,6 +176,9 @@ class AgentConfig:
     route_all: bool = False
     #: A second agent challenges the draft before a human sees it.
     use_critic: bool = False
+    #: Which framework runs the specialist panel. "crewai" needs the `crewai`
+    #: extra; everything outside the panel is this graph either way.
+    crew: Crew = "langgraph"
     retrieve_k: int = 4
     max_tokens_per_call: int = 1024
     budget: Budget = field(default_factory=Budget)
@@ -193,6 +205,12 @@ def _delimit(sources: list[dict[str, Any]]) -> str:
             f"{s['text']}\n</source>"
         )
     return "<sources>\n" + "\n".join(parts) + "\n</sources>"
+
+
+def _assessment(company: dict[str, Any], title: str, sources: list[dict[str, Any]]) -> str:
+    """What an assessor is asked about, in either panel: the LangGraph
+    assessor's user prompt, and the CrewAI task's description."""
+    return f"Company: {_company(company)}\n\nDocument: {title}\n\n{_delimit(sources)}"
 
 
 @dataclass
@@ -230,7 +248,10 @@ class Agent:
 
         config = {"configurable": {"thread_id": thread_id}}
         self.config.budget.reset()
-        with self.recorder.run(document.get("document_id", thread_id), variant=variant):
+        task_id = document.get("document_id", thread_id)
+        # The crew is in the run's metadata, so traces from the two panels
+        # can be told apart after the fact.
+        with self.recorder.run(task_id, variant=variant, crew=self.config.crew):
             try:
                 out = self.app.invoke(initial_state(document, company), config=config)
                 if "__interrupt__" in out and approve is not None:
@@ -238,6 +259,30 @@ class Agent:
             except BudgetExceeded as exc:
                 return {"status": "budget_exceeded", "error": str(exc), "relevant": None}
         return out
+
+
+class CrewUnavailable(RuntimeError):
+    """crew="crewai" was asked for, and the extra is not installed."""
+
+
+def crew_panel(crew: Crew) -> Callable[..., list[dict[str, Any]]] | None:
+    """The CrewAI panel runner for crew="crewai", or None for LangGraph's fan-out.
+
+    CrewAI is imported here, not at the top, so the core install never needs
+    it. A missing extra fails when this is called, which `build_agent` does
+    before any document is read or any model is called.
+    """
+    if crew == "langgraph":
+        return None
+    if crew != "crewai":
+        raise ValueError(f"unknown crew {crew!r}; known: langgraph, crewai")
+    try:
+        from .crew import run_panel
+    except ImportError as exc:
+        raise CrewUnavailable(
+            "crew 'crewai' needs CrewAI, an optional extra. Run: make install-crewai"
+        ) from exc
+    return run_panel
 
 
 def build_agent(
@@ -254,9 +299,14 @@ def build_agent(
     rec = recorder or Recorder()
     big = draft_llm or llm
 
-    def _call(model_name: str, step: str, client: LLM, system: str, user: str) -> dict[str, Any]:
+    run_panel = crew_panel(cfg.crew)
+
+    def _complete(
+        model_name: str, step: str, client: LLM, system: str, user: str, *, attempt: int = 1
+    ) -> tuple[str, dict[str, Any]]:
+        """One budgeted, recorded model call: the reply text, and its JSON."""
         cfg.budget.check()
-        with rec.step(step, StepKind.LLM, model=model_name) as st:
+        with rec.step(step, StepKind.LLM, model=model_name, attempt=attempt) as st:
             reply = client.complete(system, user, max_tokens=cfg.max_tokens_per_call)
             st.usage(
                 tokens_in=reply.tokens_in,
@@ -269,7 +319,10 @@ def build_agent(
             parsed = parse_json(reply.text)
             if "_parse_error" in parsed:
                 st.note(parse_error=True)
-            return parsed
+            return reply.text, parsed
+
+    def _call(model_name: str, step: str, client: LLM, system: str, user: str) -> dict[str, Any]:
+        return _complete(model_name, step, client, system, user)[1]
 
     # ------------------------------------------------------------------ nodes
 
@@ -318,23 +371,26 @@ def build_agent(
         """One domain assessor. Runs once per specialist the router picked, in
         parallel, each with its own private payload rather than shared state."""
         spec = SPECIALISTS.get(payload["specialist"], GENERALIST)
-        user = (
-            f"Company: {_company(payload['company'])}\n\n"
-            f"Document: {payload['title']}\n\n"
-            f"{_delimit(payload['context'])}"
-        )
+        user = _assessment(payload["company"], payload["title"], payload["context"])
         out = _call(cfg.draft_model, f"assess:{spec.slug}", big, spec.system_prompt(), user)
-        return {
-            "findings": [
-                {
-                    "specialist": spec.slug,
-                    "relevant": bool(out.get("relevant")),
-                    "why": str(out.get("why", "")),
-                    "confidence": out.get("confidence", "low"),
-                    "in_scope": bool(out.get("in_scope", True)),
-                }
-            ]
-        }
+        return {"findings": [finding(spec.slug, out)]}
+
+    def panel(state: AgentState) -> dict[str, Any]:
+        """The same assessors as a CrewAI crew (crew="crewai"). Same router,
+        same question, same finding shape; only the framework differs."""
+        doc = state["document"]
+        question = _assessment(state["company"], doc.get("title", ""), state.get("context", []))
+
+        def complete(step: str, system: str, user: str, attempt: int) -> str:
+            return _complete(cfg.draft_model, step, big, system, user, attempt=attempt)[0]
+
+        findings = run_panel(
+            [SPECIALISTS.get(slug, GENERALIST) for slug in chosen(state)],
+            question,
+            model=cfg.draft_model,
+            complete=complete,
+        )
+        return {"findings": findings}
 
     def aggregate(state: AgentState) -> dict[str, Any]:
         """Reconcile the assessors. Deterministic: a model does not get to
@@ -450,8 +506,8 @@ def build_agent(
             return END
         return "retrieve"
 
-    def route_specialists(state: AgentState) -> list[Send]:
-        """Fan out to the assessors: one Send each, run in parallel.
+    def chosen(state: AgentState) -> list[str]:
+        """Which assessors sit on the panel, whichever framework runs it.
 
         Routing is a keyword prior rather than a model call. It is free,
         deterministic, and never returns nothing — a document no keyword
@@ -460,22 +516,23 @@ def build_agent(
         call to decide which model calls to make needs evidence that it helps;
         `route_all` is the ablation that would provide it.
         """
-        doc = state["document"]
         if cfg.mode == "single":
-            chosen = [GENERALIST.slug]
-        else:
-            context_text = " ".join(c.get("text", "") for c in state.get("context", []))[:4000]
-            chosen = [
-                sp.slug
-                for sp in candidates(doc.get("title", ""), context_text, always=cfg.route_all)
-            ]
+            return [GENERALIST.slug]
+        doc = state["document"]
+        context_text = " ".join(c.get("text", "") for c in state.get("context", []))[:4000]
+        return [
+            sp.slug for sp in candidates(doc.get("title", ""), context_text, always=cfg.route_all)
+        ]
 
+    def route_specialists(state: AgentState) -> list[Send]:
+        """Fan out to the assessors: one Send each, run in parallel."""
+        doc = state["document"]
         payload = {
             "company": state["company"],
             "title": doc.get("title", ""),
             "context": state.get("context", []),
         }
-        return [Send("specialist", {**payload, "specialist": slug}) for slug in chosen]
+        return [Send("specialist", {**payload, "specialist": slug}) for slug in chosen(state)]
 
     def after_aggregate(state: AgentState) -> Literal["draft", "__end__"]:
         return "draft" if state.get("relevant") else END
@@ -492,11 +549,12 @@ def build_agent(
         # human to approve something known to be ungrounded.
         return END
 
+    assessors = ("panel", panel) if run_panel is not None else ("specialist", specialist)
     g = StateGraph(AgentState)
     for name, fn in [
         ("triage", triage),
         ("retrieve", retrieve),
-        ("specialist", specialist),
+        assessors,
         ("aggregate", aggregate),
         ("draft", draft),
         ("critic", critic),
@@ -508,9 +566,15 @@ def build_agent(
 
     g.add_edge(START, "triage")
     g.add_conditional_edges("triage", after_triage, {"retrieve": "retrieve", END: END})
-    # Fan out: one Send per specialist, run in parallel, merged by operator.add.
-    g.add_conditional_edges("retrieve", route_specialists, ["specialist"])
-    g.add_edge("specialist", "aggregate")
+    if run_panel is not None:
+        # The crew runs the panel inside one node; its findings go to the
+        # same aggregate the fan-out feeds.
+        g.add_edge("retrieve", "panel")
+        g.add_edge("panel", "aggregate")
+    else:
+        # Fan out: one Send per specialist, run in parallel, merged by operator.add.
+        g.add_conditional_edges("retrieve", route_specialists, ["specialist"])
+        g.add_edge("specialist", "aggregate")
     g.add_conditional_edges("aggregate", after_aggregate, {"draft": "draft", END: END})
     g.add_conditional_edges("draft", after_draft, {"critic": "critic", "cite_check": "cite_check"})
     g.add_edge("critic", "cite_check")

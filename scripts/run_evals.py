@@ -8,10 +8,15 @@
 
     python scripts/run_evals.py --agent real --raw raw --out reports
                                                      # every real variant, real cost
+    python scripts/run_evals.py --agent real --raw raw --variants specialists,crewai
+                                                     # LangGraph's panel against CrewAI's
 
 The mock proves the loop and says nothing about quality. `--agent real` runs the
 LangGraph agent on a real model, once per variant in `regwatch.evals.real_agent.
 VARIANTS`, over documents read from the raw store, and stops at `--spend-cap`.
+The `crewai` variant runs the specialist panel as a CrewAI crew inside the same
+graph. It needs `make install-crewai`; without it, a run of every variant skips
+it and says so.
 
 Unsure labels are not scored: no grader can be fair to them. They are counted
 and reported as excluded.
@@ -231,12 +236,33 @@ def main() -> int:
                 agent = make_mock_agent(variant=name, truth=truth, **overrides)
                 reports.append(run_suite(agent, tasks, variant=name))
     else:
-        from regwatch.evals.real_agent import VARIANTS, SpendCapReached
+        from regwatch.evals.real_agent import (
+            NEEDS_EXTRA,
+            VARIANTS,
+            SpendCapReached,
+            default_variants,
+            installed,
+        )
 
-        names = args.variants.split(",") if args.variants else list(VARIANTS)
+        if args.variants:
+            names = args.variants.split(",")
+        else:
+            names, skipped = default_variants()
+            for name in skipped:
+                print(
+                    f"\n  Skipping variant {name}: the {NEEDS_EXTRA[name]} extra is not "
+                    f"installed (make install-{NEEDS_EXTRA[name]}).",
+                    file=sys.stderr,
+                )
         unknown = [n for n in names if n not in VARIANTS]
         if unknown:
             raise SystemExit(f"Unknown variants {unknown}; known: {', '.join(VARIANTS)}")
+        missing = [n for n in names if not installed(n)]
+        if missing:
+            raise SystemExit(
+                f"Variants {missing} need an optional extra that is not installed: "
+                + ", ".join(f"make install-{NEEDS_EXTRA[n]}" for n in missing)
+            )
         llm, build = real_agent_factory(args)
         print(f"\nReal agent, {args.model}, {len(tasks)} tasks, variants: {', '.join(names)}")
         print(f"Spend cap ${args.spend_cap:.2f}.\n")

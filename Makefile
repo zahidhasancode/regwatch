@@ -3,7 +3,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-agent test lint fmt crawl crawl-boe crawl-s3 discover label label-stats mcp mcp-http agent agent-mock approvals eval eval-ablate report report-real smoke clean
+.PHONY: help install install-agent install-crewai test lint fmt crawl crawl-boe crawl-s3 discover label label-stats mcp mcp-http agent agent-mock agent-mock-crewai approvals eval eval-ablate report report-real smoke clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -19,6 +19,9 @@ install: $(VENV)  ## Create the venv and install the package with dev extras
 
 install-agent: $(VENV)  ## Install the agent dependencies (langgraph, anthropic, boto3)
 	$(PIP) install --quiet -e ".[agent,dev]"
+
+install-crewai: $(VENV)  ## Add CrewAI, to run the specialist panel as a crew (--crew crewai)
+	$(PIP) install --quiet -e ".[agent,crewai,dev]"
 
 test: $(VENV)  ## Run the test suite (no network, no API keys)
 	$(PY) -m pytest
@@ -82,6 +85,9 @@ agent: $(VENV)  ## Run the agent over crawled documents and file briefs for appr
 
 agent-mock: $(VENV)  ## Same, with no model call and no cost
 	$(PY) scripts/run_agent.py --limit 5 --mock
+
+agent-mock-crewai: $(VENV)  ## Same, with the specialist panel run as a CrewAI crew
+	$(PY) scripts/run_agent.py --limit 5 --mock --crew crewai
 
 approvals: $(VENV)  ## Serve the approval queue on http://127.0.0.1:8000
 	$(VENV)/bin/uvicorn regwatch.api.app:app --app-dir src --host 127.0.0.1 --port 8000
