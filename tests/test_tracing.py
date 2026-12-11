@@ -38,6 +38,7 @@ from regwatch.agent.tracing import (
     redact_metadata,
     usage_metadata,
 )
+from regwatch.corpus import Corpus
 from regwatch.evals.real_agent import GraphAgent, variant_config
 from regwatch.profiles import company_view, load_profile
 from regwatch.sources.base import DocumentRef, FetchedDocument, RawStore
@@ -52,6 +53,7 @@ SOURCE = "SOURCE-SENTINEL Providers shall register under Article 5."
 WHY = "WHY-SENTINEL the company is a provider."
 BRIEF = "BRIEF-SENTINEL Providers must register [32026R2593]."
 TITLE = "TITLE-SENTINEL Regulation on AI providers, data protection and cybersecurity"
+HEADING = "BOE-A-2026-25445 Primero.\u2003Aprobación del Acuerdo de la Comisión Mixta."
 
 
 class StubSSM:
@@ -216,7 +218,7 @@ def test_ids_verdicts_and_counts_leave_and_text_does_not():
     state = {
         "document": {"document_id": "32026R2593", "title": TITLE, "published": "2026-11-26"},
         "context": [
-            {"doc_id": "32026R2593", "citation": "32026R2593 Art. 5", "score": 3.5, "text": SOURCE}
+            {"doc_id": "BOE-A-2026-25445", "citation": HEADING, "score": 3.5, "text": SOURCE}
         ],
         "findings": [
             {
@@ -238,10 +240,11 @@ def test_ids_verdicts_and_counts_leave_and_text_does_not():
         "title": f"[redacted: {len(TITLE)} chars]",
         "published": "2026-11-26",
     }
+    # A BOE chunk's citation carries the section's heading: document text.
     assert out["context"] == [
         {
-            "doc_id": "32026R2593",
-            "citation": "32026R2593 Art. 5",
+            "doc_id": "BOE-A-2026-25445",
+            "citation": f"[redacted: {len(HEADING)} chars]",
             "score": 3.5,
             "text": f"[redacted: {len(SOURCE)} chars]",
         }
@@ -330,6 +333,38 @@ def test_what_leaves_is_shape_not_content(captured):
     assert leaked == []
     # The thread id names the company.
     assert "lexflow" not in sent
+
+
+BOE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<documento>
+  <metadatos><identificador>BOE-A-2026-25445</identificador></metadatos>
+  <texto>
+    <p class="parrafo">El traspaso de funciones de autorización de trabajo se acuerda.</p>
+    <p class="articulo">Primero.\u2003HEADING-SENTINEL Aprobación del acuerdo.</p>
+    <p class="parrafo">Se aprueba el traspaso de funciones de autorización de trabajo.</p>
+  </texto>
+</documento>"""
+
+
+def test_a_retrieved_section_heading_does_not_leave(captured, tmp_path):
+    """A BOE chunk's citation carries its section's heading, which is the
+    document's own text. Found in what LangSmith stored from the first real
+    traced run, 2026-12-12: the mock runs before it had EUR-Lex citations,
+    which are only an id and an article number."""
+    trace, session = captured
+    store = RawStore(tmp_path)
+    title = "Traspaso de funciones de autorización de trabajo"
+    ref = DocumentRef("boe", "BOE-A-2026-25445", title, date(2026, 12, 2), "spa", "u")
+    store.put(FetchedDocument(ref, BOE_XML.encode(), "application/xml"))
+    config = AgentConfig(triage_model=MODEL, draft_model=MODEL)
+    agent = build_agent(llm=answers(), corpus=Corpus(store=store), config=config, tracing=trace)
+    document = {"document_id": ref.doc_id, "title": title, "published": "2026-12-02"}
+    state = agent.run(document, lexflow(), thread_id="t", variant="specialists")
+    trace.flush()
+
+    # The graph had the heading; LangSmith did not get it.
+    assert any("HEADING-SENTINEL" in c["citation"] for c in state["context"])
+    assert "HEADING-SENTINEL" not in session.bodies()
 
 
 def test_the_fan_out_is_one_trace_with_an_llm_span_per_specialist(captured):

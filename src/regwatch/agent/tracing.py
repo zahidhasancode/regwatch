@@ -97,10 +97,12 @@ def api_key_from_ssm(name: str = DEFAULT_KEY_PARAMETER, *, client: Any = None) -
 #: its shape. Adding a key here is a decision to send it; the README lists them.
 KEEP = frozenset(
     {
-        # which document, which sources
+        # which document, which sources. Not a chunk's `citation`: for the
+        # BOE it carries the section's heading ("Primero. Aprobación del
+        # Acuerdo..."), which is the document's text. Found by checking what
+        # LangSmith stored from the first real traced run, 2026-12-12.
         "document_id",
         "doc_id",
-        "citation",
         "citations",
         "published",
         "score",

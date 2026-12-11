@@ -144,7 +144,7 @@ Kept honest, because the point of this project is that its claims hold up.
 | Multi-agent: router, 5 domain specialists in parallel, aggregator, critic | **Built** |
 | The same specialist panel as a CrewAI crew, switchable with `--crew crewai` | **Built**, 13 tests (run with the `crewai` extra). Not yet measured against the LangGraph panel: that waits on the golden set |
 | Human-in-the-loop approval that pauses the graph | **Built** |
-| LangSmith tracing — optional, redacted, tagged by variant and panel | **Built**, 38 tests (one needs the `crewai` extra). Checked against the live service with a mock run; no real-model run traced yet |
+| LangSmith tracing — optional, redacted, tagged by variant and panel | **Built**, 39 tests (one needs the `crewai` extra). Checked against the live service with a real Claude Haiku 4.5 run on two documents: tokens and cost reconciled exactly |
 | BOE crawler (Spanish sources) | **Built**, 14 tests, verified against the live API |
 | Agent worker Lambda | Not built — the agent runs locally (`scripts/run_agent.py`) against the real model |
 | Approval queue — web UI, append-only audit trail | **Built**, 25 tests |
@@ -230,20 +230,31 @@ variants by name too) and `panel:langgraph` or `panel:crewai` (`--crew`), so
 the ablation can be filtered in the LangSmith UI as well as read from
 `reports/`.
 
-<!-- Screenshot of a real parallel fan-out trace goes here, from the first real traced run. -->
+<!-- Screenshot of the 2026-12-12 real fan-out trace goes here. -->
 
 **The run record is still the source of every cost figure.** LangSmith is an
 addition. Each LLM span carries the tokens the provider reported and the cost
 [`telemetry/pricing.py`](src/regwatch/telemetry/pricing.py) derived from them:
 the numbers the run record holds, not LangSmith's own estimate.
 `scripts/reconcile_trace.py` reads a trace back and compares it with its run
-record step by step. On one document of a mock run (fake token counts, the
-live service, 2026-12-12) the eight model calls, 8,000 input and 960 output
-tokens agreed exactly. Where the two can legitimately differ, by design:
+record step by step. On 2026-12-12 two BOE documents were run with Claude
+Haiku 4.5 and default routing, each fanning out to the employment and
+immigration specialists in parallel. Both traces agreed with their run records
+call by call:
+
+| Document | Model calls | Input tokens | Output tokens | Cost (USD) |
+|---|---|---|---|---|
+| BOE-A-2026-25445 | 4 | 15,823 | 502 | 0.018333 |
+| BOE-A-2026-25347 | 5, one of them a repair | 11,928 | 716 | 0.015508 |
+
+LangSmith's own trace totals gave the same figures. The costs it shows are the
+ones regwatch sent: none of the nine spans had one of LangSmith's own price
+models attached. Where the two can legitimately differ, by design:
 
 - LangSmith counts cache reads and writes inside input tokens; Anthropic, and so
   the run record's `tokens_in`, does not. The span adds them, so totals agree,
   but with prompt caching LangSmith's input figure is larger than `tokens_in`.
+  The run above used no caching, so the two were equal.
 - A call that fails is a step with no tokens in the record and an LLM span with
   an error in the trace. A CrewAI retry is a second span with the same step
   name, as it is a second step (attempt 2) in the record.
@@ -260,22 +271,34 @@ everything else with its size, such as `[redacted: 7342 chars]`.
 |---|---|
 | The trace's shape: node and step names, parent and child, timings | The company profile: no field of it, whatever its name |
 | Document id and publication date | The document's title and text, and every retrieved chunk's text |
-| Each retrieved chunk's id, citation and BM25 score | The prompts: system and user, sent as their length only |
+| Each retrieved chunk's document id and BM25 score | Each chunk's citation, which for the BOE holds the section's heading |
+| | The prompts: system and user, sent as their length only |
 | Each specialist's slug and vote: relevant, confidence, in scope | The model's replies, the reasons it gave, the brief |
 | Verdict counts, outcome, status, number of repairs | The citation check's error details |
 | Tokens and cost per call, the model's name | A failed step's error message: its exception type only |
 | Variant, panel, the regwatch run id, the git revision | The thread id, which names the company |
 | The SDK's runtime info: SDK and Python versions, OS | The `LANGSMITH_*` variables the SDK copies into metadata; the key |
 
-Checked three ways. Tests send runs through the real LangSmith client into a
+Checked four ways. Tests send runs through the real LangSmith client into a
 session that records instead of sending, with the LexFlow profile and marked
 text, and check the bytes. The scope that turns tracing on also turns it off:
 an agent built without tracing runs with it disabled, even with the SDK's own
 switch in the environment, which would otherwise make LangGraph trace
-everything unredacted. And on 2026-12-12 a mock run was traced to the live
+everything unredacted. On 2026-12-12 a mock run was traced to the live
 service and read back: of the 56 runs LangSmith stored, none held any of the
 profile's 29 strings of eight characters or more, any of 442 forty-character
 pieces of the retrieved text and titles, the model's text or the company's id.
+
+The fourth check found one more leak. The real run above, read back the same
+way, held none of the profile's strings, the briefs, the model's reasons or the
+company's id, but it did hold five section headings of the two BOE documents
+("Primero. Aprobación del Acuerdo de la Comisión Mixta."). A chunk's citation
+was on the allow-list, and for the BOE the citation carries the heading. The
+mock run had used EUR-Lex documents, whose citations are a document id and
+an article number ("32026D2602 Article 3"). Citations are now redacted. A mock run over the same two BOE
+documents, read back, held none of 1,133 forty-character pieces of their text,
+headings and titles, and none of the profile's strings. The two real traces
+already stored keep those headings; they are public text from the BOE.
 
 ### Notes from working against the BOE
 
