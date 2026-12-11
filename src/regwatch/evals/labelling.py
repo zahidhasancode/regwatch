@@ -64,6 +64,9 @@ class Label:
     origin: str = "label.py"
     #: For a rejected brief: why the agent was wrong, as a short slug.
     failure: str | None = None
+    #: The passages a correct answer needs, as "<doc_id> <heading>": what
+    #: retrieval recall is scored against. Only for a relevant document.
+    relevant_citations: list[str] = field(default_factory=list)
     #: Anything else worth keeping: the queue position and seed, a brief id.
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -207,6 +210,8 @@ class GoldenSet:
         expected: dict[str, Any] = {"relevant": label.relevant}
         if label.relevant and label.must_cite:
             expected["must_cite"] = label.must_cite
+        if label.relevant and label.relevant_citations:
+            expected["relevant_citations"] = list(label.relevant_citations)
 
         # An unsure item is kept but not scored: no grader can be fair to it.
         grader: Any
@@ -261,6 +266,40 @@ class GoldenSet:
         task["history"] = history
         self.tasks[self.tasks.index(existing)] = task
         return "replaced"
+
+
+def article_choices(chunks: Iterable[Any]) -> list[str]:
+    """A document's distinct headings, in order: the passages a label can name.
+
+    A long article cut into several chunks appears once; matching a heading
+    matches any of its pieces. The preamble is a choice too, since in a BOE
+    resolution it can be where the rule is.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for chunk in chunks:
+        heading = getattr(chunk, "heading", "") or ""
+        if heading and heading not in seen:
+            seen.add(heading)
+            out.append(heading)
+    return out
+
+
+def parse_picks(answer: str, n: int) -> list[int]:
+    """`"2, 4-6"` -> `[2, 4, 5, 6]`: 1-based picks out of `n`, in the order
+    given, without repeats. Raises ValueError on anything else."""
+    picks: list[int] = []
+    for part in answer.replace(" ", "").split(","):
+        if not part:
+            continue
+        lo, sep, hi = part.partition("-")
+        if not lo.isdigit() or (sep and not hi.isdigit()):
+            raise ValueError(f"not a number or range: {part!r}")
+        first, last = int(lo), int(hi) if sep else int(lo)
+        if not 1 <= first <= last <= n:
+            raise ValueError(f"{part!r} is outside 1-{n}")
+        picks.extend(i for i in range(first, last + 1) if i not in picks)
+    return picks
 
 
 def pending_documents(

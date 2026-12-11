@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date
 
 import pytest
 
 from regwatch.agent.llm import ScriptedLLM
 from regwatch.corpus import Corpus
+from regwatch.evals import real_agent
 from regwatch.evals.graders import relevance_decision
 from regwatch.evals.harness import Task, run_suite
 from regwatch.evals.mock_agent import make_mock_agent, truth_from
@@ -17,6 +19,7 @@ from regwatch.evals.real_agent import (
     CappedLLM,
     GraphAgent,
     SpendCapReached,
+    default_variants,
     to_result,
     variant_config,
 )
@@ -63,6 +66,7 @@ def test_every_plan_variant_has_a_config():
         "no-self-correction",
         "use_critic",
         "majority",
+        "crewai",
     }
     assert variant_config("single", model="m").mode == "single"
     assert variant_config("route_all", model="m").route_all is True
@@ -71,6 +75,11 @@ def test_every_plan_variant_has_a_config():
     assert variant_config("majority", model="m").aggregation == "majority"
     spec = variant_config("specialists", model="m")
     assert (spec.mode, spec.triage_model, spec.draft_model) == ("specialists", "m", "m")
+    # The crewai variant changes the framework and nothing else.
+    crew = variant_config("crewai", model="m")
+    assert crew.crew == "crewai"
+    assert replace(crew, crew="langgraph", budget=spec.budget) == spec
+    assert all(variant_config(v, model="m").crew == "langgraph" for v in VARIANTS if v != "crewai")
     with pytest.raises(KeyError):
         variant_config("nope", model="m")
 
@@ -149,3 +158,14 @@ def test_the_mock_scores_against_real_labels_when_given_them():
     tasks[1].expected = {"relevant": True, "must_cite": "32026D0002"}
     report = run_suite(make_mock_agent(accuracy=1.0, truth=truth_from(tasks)), tasks)
     assert report.summary.success_rate == 1.0
+
+
+def test_a_run_of_every_variant_leaves_out_one_whose_extra_is_missing(monkeypatch):
+    """Step 3's report must not start needing CrewAI; the skip is named, not silent."""
+    monkeypatch.setattr(real_agent, "installed", lambda v: v != "crewai")
+    run, skipped = default_variants()
+    assert skipped == ["crewai"]
+    assert run == [v for v in VARIANTS if v != "crewai"]
+
+    monkeypatch.setattr(real_agent, "installed", lambda v: True)
+    assert default_variants() == (list(VARIANTS), [])

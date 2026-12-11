@@ -142,6 +142,7 @@ Kept honest, because the point of this project is that its claims hold up.
 | MCP server exposing the corpus as agent tools | **Built**, 12 tests, 6 read-only tools |
 | Agent graph — triage, retrieve, assess, draft, cite-check, repair | **Built**, 34 tests |
 | Multi-agent: router, 5 domain specialists in parallel, aggregator, critic | **Built** |
+| The same specialist panel as a CrewAI crew, switchable with `--crew crewai` | **Built**, 13 tests (run with the `crewai` extra). Not yet measured against the LangGraph panel: that waits on the golden set |
 | Human-in-the-loop approval that pauses the graph | **Built** |
 | BOE crawler (Spanish sources) | **Built**, 14 tests, verified against the live API |
 | Agent worker Lambda | Not built — the agent runs locally (`scripts/run_agent.py`) against the real model |
@@ -162,6 +163,8 @@ make crawl-boe      # Spanish sources (BOE)
 make label          # label a real run's documents into the golden set, blind (offline)
 make label-stats    # golden set progress
 make agent-mock     # run the agent over crawled documents, no model, no cost
+make install-crewai # optional: CrewAI, to run the specialist panel as a crew
+make agent-mock-crewai  # the same mock run, with the panel run by CrewAI
 make approvals      # the approval queue on http://127.0.0.1:8000
 make eval           # golden set against the mock agent
 make eval-ablate    # baseline plus every ablation variant

@@ -3,7 +3,12 @@
 
     python scripts/run_agent.py --limit 5                 # real model, real cost
     python scripts/run_agent.py --limit 5 --mock          # no key, no cost
+    python scripts/run_agent.py --limit 5 --mock --crew crewai
     python scripts/run_agent.py --profile evals/profiles/spanish-software-sme.json
+
+`--crew` picks the framework that runs the specialist panel: LangGraph's
+fan-out (the default) or a CrewAI crew (needs `make install-crewai`). Nothing
+else changes between the two, so their traces can be compared.
 
 The key comes from ANTHROPIC_API_KEY if set, otherwise from the SSM parameter
 Terraform created (REGWATCH_ANTHROPIC_KEY_PARAM, default
@@ -38,7 +43,13 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
-from regwatch.agent.graph import AgentConfig, build_agent, outcome  # noqa: E402
+from regwatch.agent.graph import (  # noqa: E402
+    AgentConfig,
+    CrewUnavailable,
+    build_agent,
+    crew_panel,
+    outcome,
+)
 from regwatch.agent.llm import (  # noqa: E402
     DEFAULT_KEY_PARAMETER,
     AnthropicLLM,
@@ -67,12 +78,28 @@ def api_key() -> str:
     return api_key_from_ssm(os.environ.get("REGWATCH_ANTHROPIC_KEY_PARAM", DEFAULT_KEY_PARAMETER))
 
 
+def agent_config(args: argparse.Namespace, model: str) -> AgentConfig:
+    """The agent's configuration from the command line.
+
+    Every step runs on the one model, so say so: the config's defaults
+    ("haiku" for triage, "sonnet" for the rest) would otherwise label a step
+    that failed before reporting usage as a model that never ran.
+    """
+    return AgentConfig(
+        mode="single" if args.single else "specialists",
+        crew=args.crew,
+        triage_model=model,
+        draft_model=model,
+    )
+
+
 def decision_record(
     doc: dict[str, Any],
     state: dict[str, Any],
     ended: str,
     run: Any,
     profile: dict[str, Any],
+    crew: str = "langgraph",
 ) -> dict[str, Any]:
     """What the agent decided about one document, and on what evidence.
 
@@ -91,6 +118,8 @@ def decision_record(
         "sha256": doc.get("sha256"),
         "title": doc.get("title", ""),
         "published": doc.get("published", ""),
+        # Which framework ran the panel, so a comparison can split by it.
+        "crew": crew,
         "outcome": ended,
         "triage": state.get("triage", {}),
         "retrieved": [
@@ -133,7 +162,7 @@ def mock_llm() -> ScriptedLLM:
     )
 
 
-def main() -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -147,6 +176,12 @@ def main() -> int:
     ap.add_argument("--local", action="store_true")
     ap.add_argument("--mock", action="store_true", help="no model call, no cost")
     ap.add_argument("--single", action="store_true", help="one generalist instead of specialists")
+    ap.add_argument(
+        "--crew",
+        choices=["langgraph", "crewai"],
+        default="langgraph",
+        help="framework that runs the specialist panel (crewai needs: make install-crewai)",
+    )
     ap.add_argument("--runs", default="runs/runs.jsonl", help="where traces are written")
     ap.add_argument("--profile", default=str(PROFILE), help="company profile JSON")
     ap.add_argument("--model", default=MODEL, help="model for every step")
@@ -161,7 +196,17 @@ def main() -> int:
         default="runs/decisions.jsonl",
         help="what the agent decided per document, and on what evidence",
     )
-    args = ap.parse_args()
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        # Before the key is read or a document loaded: a missing extra
+        # should cost nothing to find out about.
+        crew_panel(args.crew)
+    except CrewUnavailable as exc:
+        raise SystemExit(str(exc)) from None
 
     if args.s3 and not args.local:
         store = S3RawStore(bucket=args.s3)
@@ -193,19 +238,8 @@ def main() -> int:
     approvals = ApprovalStore(args.approvals)
     rec = Recorder(JsonlSink(args.runs))
 
-    agent = build_agent(
-        llm=llm,
-        corpus=corpus,
-        recorder=rec,
-        # Every step runs on the one model, so say so: the config's defaults
-        # ("haiku" for triage, "sonnet" for the rest) would otherwise label a
-        # step that failed before reporting usage as a model that never ran.
-        config=AgentConfig(
-            mode="single" if args.single else "specialists",
-            triage_model=llm.model,
-            draft_model=llm.model,
-        ),
-    )
+    agent = build_agent(llm=llm, corpus=corpus, recorder=rec, config=agent_config(args, llm.model))
+    print(f"Specialist panel: {args.crew}")
 
     if args.doc:
         wanted = set(args.doc)
@@ -238,7 +272,10 @@ def main() -> int:
         brief_text = state.get("brief", "")
         with decisions.open("a", encoding="utf-8") as fh:
             fh.write(
-                json.dumps(decision_record(doc, state, ended, run, profile), ensure_ascii=False)
+                json.dumps(
+                    decision_record(doc, state, ended, run, profile, crew=args.crew),
+                    ensure_ascii=False,
+                )
             )
             fh.write("\n")
 

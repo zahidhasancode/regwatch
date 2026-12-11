@@ -13,6 +13,7 @@ reported as its own failure kind rather than hidden as a yes.
 
 from __future__ import annotations
 
+import importlib.util
 import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -32,7 +33,29 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "no-self-correction": {"self_correct": False},
     "use_critic": {"use_critic": True},
     "majority": {"aggregation": "majority"},
+    # Step 6: the same panel run by CrewAI instead of LangGraph's fan-out.
+    "crewai": {"crew": "crewai"},
 }
+
+#: Variants that need an optional extra, and the package that extra installs.
+NEEDS_EXTRA: dict[str, str] = {"crewai": "crewai"}
+
+
+def installed(variant: str) -> bool:
+    """Whether a variant's optional dependency is importable here."""
+    package = NEEDS_EXTRA.get(variant)
+    return package is None or importlib.util.find_spec(package) is not None
+
+
+def default_variants() -> tuple[list[str], list[str]]:
+    """The variants a run with no --variants covers, and those it leaves out.
+
+    A variant whose extra is not installed is left out and named, rather than
+    failing a run of the others, so step 3's report does not start needing
+    CrewAI. Asking for it by name still fails, before anything is spent.
+    """
+    run = [v for v in VARIANTS if installed(v)]
+    return run, [v for v in VARIANTS if v not in run]
 
 
 class SpendCapReached(RuntimeError):
