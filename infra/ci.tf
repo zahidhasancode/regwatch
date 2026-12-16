@@ -44,16 +44,18 @@ data "aws_iam_policy_document" "ci_assume" {
 
 resource "aws_iam_role" "ci" {
   name               = "${var.name_prefix}-ci"
-  description        = "Assumed by GitHub Actions on main to run the live smoke test."
+  description        = "Assumed by GitHub Actions on main to run the live smoke test and the production eval."
   assume_role_policy = data.aws_iam_policy_document.ci_assume.json
   # One hour is the default; a smoke run takes minutes, and the workflow asks
   # for the 15-minute minimum anyway.
   max_session_duration = 3600
 }
 
-# Exactly what scripts/smoke.py calls, on exactly these resources. Nothing here
-# can change infrastructure or touch anything outside this project. The one
-# secret it can read is the API key, for the agent check's single model call.
+# Exactly what scripts/smoke.py and scripts/eval_live.py call, on exactly these
+# resources. Nothing here can change infrastructure or touch anything outside
+# this project. The one secret it can read is the API key, for the agent
+# check's model call and the production eval's. The only objects it can write
+# are the smoke canaries and the eval history.
 data "aws_iam_policy_document" "ci" {
   statement {
     sid = "SmokeCanaryObjects"
@@ -64,9 +66,32 @@ data "aws_iam_policy_document" "ci" {
   }
 
   statement {
-    sid       = "ReadCrawledDocuments"
+    sid = "ReadCrawledDocuments"
+    # Every source: the smoke test reads EUR-Lex, and the production eval
+    # indexes the whole corpus, BOE included, as the real run did.
     actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.raw.arn}/raw/eur-lex/*"]
+    resources = ["${aws_s3_bucket.raw.arn}/raw/*"]
+  }
+
+  statement {
+    sid = "ListCorpusAndEvalHistory"
+    # Listing, under two prefixes only: the corpus is found by listing raw/,
+    # and the previous eval by listing eval-history/<variant>/.
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.raw.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["raw/*", "eval-history/*"]
+    }
+  }
+
+  statement {
+    sid = "EvalHistory"
+    # Read the previous run's record and write this one's. No delete: the
+    # history is append-only, and versioning keeps an overwrite recoverable.
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.raw.arn}/eval-history/*"]
   }
 
   statement {

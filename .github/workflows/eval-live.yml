@@ -1,0 +1,110 @@
+name: Production eval
+
+# The owner's golden set against the real model, on a schedule. Each run is
+# stored under eval-history/ in the raw bucket and compared with the previous
+# one; the run fails, and GitHub notifies the owner, when accuracy drops by more
+# than the noise at that n or cost per document rises by more than COST_MARGIN.
+# What it compares, and how, is in src/regwatch/evals/history.py.
+#
+# Safe before the labels exist: the first step counts real labels, and with
+# fewer than 20 every later step is skipped. Nothing is run, spent or quoted.
+#
+# Never on pull_request, for the reasons in live.yml.
+on:
+  schedule:
+    # Off the hour: GitHub delays, and under load drops, runs queued at :00.
+    - cron: "23 5 * * 1" # weekly, Mondays 05:23 UTC: the production configuration only
+    - cron: "53 5 1 * *" # monthly, the 1st at 05:53 UTC: every variant
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "weekly: the production configuration; monthly: every variant"
+        type: choice
+        options: [weekly, monthly]
+        default: weekly
+
+permissions:
+  contents: read
+  id-token: write # to request GitHub's OIDC token; nothing is stored in GitHub
+
+# Runs queue rather than overlap, so each compares with a finished previous run.
+concurrency:
+  group: eval-live
+  cancel-in-progress: false
+
+env:
+  # Fail when cost per document rises by more than this fraction of the previous
+  # run's: 25%, agreed by the owner on 2026-12-17. At n=20, about half past
+  # triage, one document switching from dropped to past triage adds about 7%,
+  # so this fails on four such switches, or on any price rise above 25%.
+  # Empty would report the change and never fail on it.
+  COST_MARGIN: "0.25"
+
+jobs:
+  eval:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Count real labels
+        id: labels
+        # Standard library only, so it runs before anything is installed.
+        run: python scripts/eval_live.py --check-labels
+
+      - name: Pick the mode
+        id: mode
+        if: steps.labels.outputs.ready == 'true'
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$SCHEDULE" = "53 5 1 * *" ]; then mode=monthly
+          elif [ "$INPUT_MODE" = "monthly" ]; then mode=monthly
+          else mode=weekly; fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+      - name: Install
+        if: steps.labels.outputs.ready == 'true'
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        # Monthly runs every variant, and the crewai variant needs its extra.
+        run: |
+          if [ "$MODE" = "monthly" ]; then make install-crewai; else make install-agent; fi
+
+      - name: Assume the CI role through OIDC
+        if: steps.labels.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          # A secret only so that GitHub masks it; see live.yml.
+          role-to-assume: ${{ secrets.REGWATCH_CI_ROLE_ARN }}
+          aws-region: eu-south-2
+          role-session-name: regwatch-eval-${{ github.run_id }}
+          role-duration-seconds: 3600 # the role's maximum; a monthly run takes minutes
+          mask-aws-account-id: true
+
+      - name: Production eval
+        if: steps.labels.outputs.ready == 'true'
+        shell: bash # with pipefail, so tee cannot hide a failure
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          margin=()
+          if [ -n "$COST_MARGIN" ]; then margin=(--cost-margin "$COST_MARGIN"); fi
+          python scripts/eval_live.py --mode "$MODE" "${margin[@]}" 2>&1 | tee reports/eval-live.txt
+
+      - name: Upload eval results
+        if: always() && steps.labels.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-live-${{ github.run_id }}
+          path: |
+            reports/eval-live.txt
+            reports/eval-live/summary.json
+          if-no-files-found: warn

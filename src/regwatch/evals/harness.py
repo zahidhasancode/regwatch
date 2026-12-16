@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..metrics import Outcome, Summary, failure_breakdown, summarise
+from ..metrics import Outcome, Summary, failure_breakdown, summarise, wilson_interval
 from ..telemetry import MemorySink, Recorder, RunRecord, Status
 
 # An agent takes a task's `input` and a Recorder, and returns a result dict.
@@ -49,9 +49,14 @@ class Report:
     failures: dict[str, int]
 
     def to_dict(self) -> dict[str, Any]:
+        lo, hi = wilson_interval(self.summary.passed, self.summary.n)
         return {
             "variant": self.variant,
             "summary": self.summary.as_row(),
+            # The noise in the rate at this n: quote it beside the rate.
+            "success_rate_ci95": [round(lo, 4), round(hi, 4)],
+            # The ids the provider reported, not the alias asked for.
+            "model_ids": sorted({s.model for r in self.runs for s in r.steps if s.model}),
             "failures": self.failures,
             "cost_by_step": {k: round(v, 6) for k, v in self.summary.cost_by_step.items()},
             "latency_by_step_ms": {
