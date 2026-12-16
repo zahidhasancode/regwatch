@@ -61,6 +61,7 @@ from regwatch.agent.llm import (  # noqa: E402
 from regwatch.approvals import ApprovalStore, PendingBrief  # noqa: E402
 from regwatch.corpus import Corpus  # noqa: E402
 from regwatch.profiles import company_view, load_profile  # noqa: E402
+from regwatch.retrieval import build_retriever  # noqa: E402
 from regwatch.sources.base import RawStore  # noqa: E402
 from regwatch.sources.s3store import S3RawStore  # noqa: E402
 from regwatch.telemetry import JsonlSink, Recorder  # noqa: E402
@@ -185,6 +186,12 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--profile", default=str(PROFILE), help="company profile JSON")
     ap.add_argument("--model", default=MODEL, help="model for every step")
     ap.add_argument(
+        "--retrieval",
+        default=None,
+        help="bm25 (default), vector, hybrid or hybrid+rerank; also REGWATCH_RETRIEVAL. "
+        "Without an index or Bedrock the agent searches with BM25 and says so.",
+    )
+    ap.add_argument(
         "--decisions",
         default="runs/decisions.jsonl",
         help="what the agent decided per document, and on what evidence",
@@ -222,7 +229,12 @@ def main(argv: list[str] | None = None) -> int:
 
     profile = load_profile(args.profile)
     print(f"Company: {profile['id']} (profile v{profile.get('version', '?')})")
-    corpus = Corpus(store=store)
+    corpus = build_retriever(args.retrieval, Corpus(store=store))
+    retrieval = corpus.describe()
+    print(f"Retrieval: {retrieval['variant']}", end="")
+    print(
+        f" (answering with BM25: {retrieval['unavailable']})" if "unavailable" in retrieval else ""
+    )
     approvals = ApprovalStore(args.approvals)
     rec = Recorder(JsonlSink(args.runs))
 

@@ -138,6 +138,7 @@ def test_a_relevant_document_records_the_passages_that_matter(tmp_path):
     assert out.returncode == 0, out.stderr
     assert "outside 1-4" in out.stdout
     assert "  1. Preamble" in out.stdout
+    assert "won't count towards search accuracy" in out.stdout, "enter's cost is stated"
 
     task = json.loads((tmp_path / "golden.json").read_text())["tasks"][0]
     assert task["expected"] == {

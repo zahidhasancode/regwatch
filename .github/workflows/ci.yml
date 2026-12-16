@@ -39,3 +39,23 @@ jobs:
         with:
           name: eval-report
           path: reports/
+
+  # The retrieval variants' own dependencies (LlamaIndex, LangChain, the Bedrock
+  # integrations) stay out of the job above, so it stays light. This job runs
+  # the real integration code against fake boto3 clients: no AWS, no network,
+  # no cost. The tests that need none of it already run in the job above.
+  retrieval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[dev,retrieval]"
+
+      - name: Test
+        run: pytest tests/test_retrieval_*.py

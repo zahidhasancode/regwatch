@@ -54,6 +54,11 @@ PRICES: dict[str, Price] = {
     # --- Amazon Bedrock (same families, priced separately) ---
     "eu.anthropic.claude-haiku-4-5-v1:0": Price(input=1.00, output=5.00),
     "eu.anthropic.claude-sonnet-4-5-v1:0": Price(input=3.00, output=15.00),
+    # --- Amazon Bedrock embeddings: input only, there is no output ---
+    # eu-south-2 on-demand, read from the AWS Pricing API on 2026-12-05
+    # ($0.000021 per 1K tokens). The same model is ten times dearer in
+    # eu-central-1 ($0.0002 per 1K), so the region is part of the price.
+    "amazon.titan-embed-text-v2:0": Price(input=0.021, output=0.0),
     # --- Local / test ---
     "mock": Price(input=0.0, output=0.0),
 }
@@ -107,3 +112,22 @@ def cost_usd(
         cache_write_tokens=cache_write_tokens,
         cache_read_tokens=cache_read_tokens,
     )
+
+
+# Rerank models are not priced per token. Bedrock bills one *search unit* per
+# call of up to 100 documents (bedrock/latest/userguide/rerank-pricing).
+# USD per search unit, eu-central-1, from the AWS Pricing API on 2026-12-05.
+SEARCH_UNIT_PRICES: dict[str, float] = {
+    "amazon.rerank-v1:0": 0.001,
+    "cohere.rerank-v3-5:0": 0.002,
+}
+
+
+def rerank_cost_usd(model: str, search_units: int) -> float:
+    try:
+        return SEARCH_UNIT_PRICES[model] * search_units
+    except KeyError as exc:
+        raise UnknownModelError(
+            f"No search-unit price for rerank model {model!r}. Add it to "
+            f"SEARCH_UNIT_PRICES in telemetry/pricing.py rather than reporting zero."
+        ) from exc

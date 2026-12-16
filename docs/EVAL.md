@@ -68,10 +68,11 @@ whose stored bytes do not match, or whose version cannot be told, is skipped, no
 **Which passages matter.** A document labelled relevant that has more than one heading gets
 one more question: its headings are listed by number (articles and annexes as the document
 cuts them, plus *Preamble* for the text before the first), and the labeller picks the ones a
-correct answer needs, e.g. `2,4-6`, or presses enter to skip. The picks are stored as
-`expected.relevant_citations`, each `"<doc_id> <heading>"`, and are what retrieval recall is
-scored against; a document-level label alone can only say the right document came back, not
-the right article. Irrelevant documents never carry them.
+correct answer needs, e.g. `2,4-6`. The picks are stored as `expected.relevant_citations`,
+each `"<doc_id> <heading>"`, and are what retrieval recall is scored against; a document-level
+label alone can only say the right document came back, not the right article. Enter skips the
+question, and the document then does not count towards search accuracy at all: the prompt
+says so. Irrelevant documents never carry picks.
 
 **The approval queue: labels as a by-product of reading.** Approving a brief in `make
 approvals` records the document as relevant. Rejecting one requires a reason, and the reason
@@ -106,6 +107,51 @@ call once `--spend-cap` (default $2.00) is spent. Unsure labels are excluded and
 A document counts as relevant only if a brief reached the approval queue, and a miss is
 reported by where it happened: `false_negative:triage`, `false_negative:assess` or
 `dropped_ungrounded`.
+
+## Retrieval
+
+The four retrieval variants (`bm25`, `vector`, `hybrid`, `hybrid+rerank`) are
+compared on the same golden set by `make eval-retrieval`. A task counts for
+recall only once its expected citations are labelled:
+
+```json
+{
+  "id": "<task id>",
+  "input": {"document_id": "<doc_id>", "title": "...", "query": "optional; else the title"},
+  "expected": {"relevant_citations": ["<doc_id> Article 3", "<other doc_id>"]}
+}
+```
+
+- A citation with an article (`<doc_id> <heading>`) has to match that article.
+  A bare document id matches any chunk of the document.
+- Search is scoped to the task's document unless the task sets
+  `input.retrieval_filters` (the same filters as `search_regulations`).
+- **Only a person labels `relevant_citations`.** A set labelled by a model,
+  then used to score retrieval feeding that model, measures agreement with
+  itself.
+
+Per variant the report gives recall@1/3/5/10 and MRR over the labelled tasks,
+and latency p50/p95 and cost per query over every query.
+
+**Recall counts only where the ranking decides.** A task scoped to its document
+can return only that document's chunks. A document with k chunks or fewer gives
+recall@k of 1.0 to any variant that returns them all, as vector search always
+does, so it would make every variant look perfect. A task therefore counts for
+recall@k only when its document has more than k chunks, and for MRR only when it
+has more than one. Each k has its own n, shown beside it: `0.750 (n=8)` at k=1
+can sit beside `- (n=0)` at k=10. A labelled task whose document is not in the
+corpus is counted (`n_missing_document`), not scored as a miss. Each
+variant is run strictly: if it cannot load, or a call fails after the client's
+retries, it is reported as unavailable rather than scored as BM25 under its
+name. `--agent-queries` adds the query the agent makes for every crawled
+document. Those are unlabelled, so they count for latency and cost only;
+`--sample N` keeps N of them, spread evenly across sources and the same on
+every run. The run refuses to start if its worst-case Bedrock cost is above
+`--max-cost` (default $0.25).
+
+Queries run back to back. Amazon Rerank 1.0 is limited to 20 requests a minute
+in this account, so `hybrid+rerank` over more than about 20 queries is
+throttled, and its p95 then includes the client's retries.
 
 ## Ablation
 
