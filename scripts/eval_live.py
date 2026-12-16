@@ -106,8 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=None,
         metavar="FRACTION",
-        help="fail if cost per document rises by more than this (0.25 = 25%%); "
-        "unset: report the change, never fail on it",
+        help="fail if cost per document rises by more than this (0.25 = 25%%, the "
+        "margin eval-live.yml passes); unset: report the change, never fail on it",
     )
     ap.add_argument(
         "--spend-cap",

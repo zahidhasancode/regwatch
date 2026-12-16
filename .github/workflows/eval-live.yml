@@ -34,9 +34,11 @@ concurrency:
 
 env:
   # Fail when cost per document rises by more than this fraction of the previous
-  # run's (0.25 = 25%). Empty until the owner agrees a margin: until then the
-  # change is reported on every run and never fails it.
-  COST_MARGIN: ""
+  # run's: 25%, agreed by the owner on 2026-12-17. At n=20, about half past
+  # triage, one document switching from dropped to past triage adds about 7%,
+  # so this fails on four such switches, or on any price rise above 25%.
+  # Empty would report the change and never fail on it.
+  COST_MARGIN: "0.25"
 
 jobs:
   eval:

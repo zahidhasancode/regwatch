@@ -269,7 +269,7 @@ stored in GitHub ([infra/README.md](infra/README.md)).
 | Job | When | What it checks | Cost per run |
 |---|---|---|---|
 | Smoke test, [`live.yml`](.github/workflows/live.yml) | Every push to `main`, and on demand | S3, the work queue and its dead-letter queue, the crawl schedule, the alarms, the crawler Lambda, and one real agent call on a document the crawler just confirmed | $0.0014 for the model call (one Claude Haiku 4.5 triage, 1,136 tokens), measured locally and in CI on 2026-12-05; $0.00007–$0.0006 for AWS, from measured Lambda billed durations on 2026-12-05 |
-| Production eval, [`eval-live.yml`](.github/workflows/eval-live.yml) | Weekly (Mondays 05:23 UTC): the production configuration. Monthly (the 1st, 05:53 UTC): every variant | The owner's golden set against the real model. Fails when accuracy drops by more than the noise at that n, or cost per document rises by more than an agreed margin | Not measured yet: it has not run |
+| Production eval, [`eval-live.yml`](.github/workflows/eval-live.yml) | Weekly (Mondays 05:23 UTC): the production configuration. Monthly (the 1st, 05:53 UTC): every variant | The owner's golden set against the real model. Fails when accuracy drops by more than the noise at that n, or cost per document rises by more than 25% | Not measured yet: it has not run |
 
 **Latest production eval:** not run yet. It needs at least 20 real labels and
 runs nothing, quotes nothing and gates nothing until the golden set on `main`
@@ -283,8 +283,8 @@ outcomes and the comparison with the previous run. Nothing is overwritten.
 **How a run fails.** Accuracy is compared on the tasks both runs scored. A
 drop fails only when the new rate falls below the 95% Wilson interval of the
 previous one at that n, since anything inside it is noise at that n. Cost per
-document is compared against a margin the owner agrees; until there is one, the
-change is reported on every run and never fails it. GitHub sends a failed
+document fails when it rises by more than 25% on the same tasks, a margin the
+owner agreed on 2026-12-17 (`COST_MARGIN` in the workflow). GitHub sends a failed
 scheduled run's notification to whoever last changed the workflow's cron lines.
 
 **What the eval will cost** is not measured yet. The figures it rests on are
