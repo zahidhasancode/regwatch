@@ -19,6 +19,7 @@ from regwatch.evals.harness import Task
 from regwatch.evals.retrieval import (
     RetrievalTask,
     agent_queries,
+    corpus_scope,
     format_table,
     load_retrieval_tasks,
     matches,
@@ -176,6 +177,78 @@ def test_suite_reports_recall_mrr_latency_and_cost_with_n(corpus):
 
     d = report.to_dict()
     assert d["n_labelled"] == 3 and d["recall_at_k"]["5"] == report.recall_at_k[5]
+
+
+# Every document in the test corpus has 3 chunks: Preamble, Article 1, Article 2.
+SCOPED = RetrievalTask("s1", "creosote", ["32026R2593 Article 1"], filters={"doc_id": "32026R2593"})
+
+
+class Reversed:
+    """A ranking that ignores the query: every chunk in scope, last first. Like
+    vector search, it always returns the whole document when k allows."""
+
+    def __init__(self, corpus):
+        self.corpus = corpus
+
+    def search(self, query, limit=10, doc_id=None, **filters):
+        chunks = list(reversed(self.corpus.articles(doc_id)))[:limit]
+        return [
+            SearchHit(doc_id, c["index"], c["heading"], c["text"], 1.0, "t", "", "eur-lex", "eng")
+            for c in chunks
+        ]
+
+
+def test_a_short_document_gives_any_ranking_full_recall_unless_scoped(corpus):
+    unscoped = run_retrieval_suite(Reversed(corpus), [SCOPED], variant="reversed")
+    assert unscoped.recall_at_k[3] == 1.0, "3 chunks, k=3: every chunk comes back"
+
+    scoped = run_retrieval_suite(
+        Reversed(corpus), [SCOPED], variant="reversed", scope_size=corpus_scope(corpus)
+    )
+    assert scoped.recall_n_at_k == {1: 1, 3: 0, 5: 0, 10: 0}
+    assert scoped.recall_at_k[3] is None and scoped.recall_at_k[10] is None
+    assert scoped.recall_at_k[1] == 0.0, "Article 1 comes second: only k=1 sees it"
+    assert scoped.mrr_n == 1 and scoped.n_labelled == 1
+
+
+def test_a_task_counts_at_every_k_below_its_documents_chunk_count(corpus):
+    report = run_retrieval_suite(
+        build_retriever("bm25", corpus),
+        [SCOPED, FIXTURE_TASKS[0]],
+        variant="bm25",
+        scope_size=corpus_scope(corpus),
+    )
+    # The unscoped fixture searches the whole corpus, so it counts at every k.
+    assert report.recall_n_at_k == {1: 2, 3: 1, 5: 1, 10: 1}
+    assert report.mrr_n == 2
+    d = report.to_dict()
+    assert d["recall_n_at_k"] == {"1": 2, "3": 1, "5": 1, "10": 1} and d["mrr_n"] == 2
+
+
+def test_a_single_chunk_scope_counts_for_nothing_and_a_missing_document_apart(corpus):
+    one_chunk = RetrievalTask("one", "q", ["X Article 1"], filters={"doc_id": "X"})
+    missing = RetrievalTask("gone", "q", ["NOPE Article 1"], filters={"doc_id": "NOPE"})
+    sizes = {"X": 1, "NOPE": 0}
+    report = run_retrieval_suite(
+        build_retriever("bm25", corpus),
+        [one_chunk, missing],
+        variant="bm25",
+        scope_size=lambda t: sizes[t.filters["doc_id"]],
+    )
+    assert report.n_labelled == 2
+    assert report.n_missing_document == 1
+    assert report.recall_n_at_k == {1: 0, 3: 0, 5: 0, 10: 0}
+    assert report.mrr is None and report.mrr_n == 0
+
+
+def test_run_variants_scopes_by_the_corpus_and_the_table_shows_n_per_k(corpus):
+    def make(name, corpus, strict):
+        return build_retriever(name, corpus, strict=strict)
+
+    [report] = run_variants(corpus, [SCOPED], ["bm25"], make=make)
+    assert report.recall_n_at_k == {1: 1, 3: 0, 5: 0, 10: 0}
+    table = format_table([report])
+    assert "(n=1)" in table and "- (n=0)" in table
 
 
 def test_with_no_labels_recall_and_mrr_are_absent_not_zero(corpus):

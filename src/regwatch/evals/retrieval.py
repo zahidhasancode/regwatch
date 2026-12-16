@@ -25,6 +25,14 @@ downstream: a passage that is not retrieved cannot be cited, however good the
 prompt. MRR is the mean of 1/rank of the first hit matching any expected
 citation, 0 when none is retrieved. Every figure is reported with its n.
 
+**Only where the ranking decides.** A task scoped to one document can only
+return that document's chunks. If the document has k chunks or fewer, recall@k
+is 1.0 for any variant that returns them all, so it would say nothing about the
+variant. A task therefore counts for recall@k only when its document has more
+than k chunks, and for MRR only when it has more than one. Each k carries its
+own n. A task that searches the whole corpus counts at every k. A labelled task
+whose document is not in the corpus is counted apart, not scored as a miss.
+
 **Strictness.** Variants are built with `strict=True`. One that cannot run as
 itself (no index, no extra, no credentials, a failed call) is reported as
 unavailable, never measured on BM25's results under its own name.
@@ -154,6 +162,22 @@ def sample_queries(tasks: Sequence[RetrievalTask], n: int, *, seed: int = 0) -> 
     return picked
 
 
+def corpus_scope(corpus: Corpus) -> Callable[[RetrievalTask], int | None]:
+    """How many chunks a task's search can choose from: the chunks of the
+    document it is scoped to, or None when it searches the whole corpus."""
+    sizes: dict[str, int] = {}
+
+    def size(task: RetrievalTask) -> int | None:
+        doc_id = task.filters.get("doc_id")
+        if not doc_id:
+            return None
+        if doc_id not in sizes:
+            sizes[doc_id] = len(corpus.articles(doc_id))
+        return sizes[doc_id]
+
+    return size
+
+
 # ----------------------------------------------------------------- report
 
 
@@ -164,8 +188,14 @@ class VariantReport:
     reason: str | None = None
     n_queries: int = 0
     n_labelled: int = 0
-    recall_at_k: dict[int, float] | None = None
+    #: Per k: the mean over the tasks whose document has more than k chunks,
+    #: None when no task qualifies. None as a whole when nothing is labelled.
+    recall_at_k: dict[int, float | None] | None = None
+    recall_n_at_k: dict[int, int] | None = None
     mrr: float | None = None
+    mrr_n: int = 0
+    #: Labelled tasks whose document is not in the corpus: counted, not scored.
+    n_missing_document: int = 0
     latency_p50_ms: float | None = None
     latency_p95_ms: float | None = None
     cost_total_usd: float | None = None
@@ -187,9 +217,16 @@ class VariantReport:
             "recall_at_k": (
                 None
                 if self.recall_at_k is None
-                else {str(k): round(v, 4) for k, v in self.recall_at_k.items()}
+                else {str(k): r(v, 4) for k, v in self.recall_at_k.items()}
+            ),
+            "recall_n_at_k": (
+                None
+                if self.recall_n_at_k is None
+                else {str(k): n for k, n in self.recall_n_at_k.items()}
             ),
             "mrr": r(self.mrr, 4),
+            "mrr_n": self.mrr_n,
+            "n_missing_document": self.n_missing_document,
             "latency_p50_ms": r(self.latency_p50_ms, 2),
             "latency_p95_ms": r(self.latency_p95_ms, 2),
             "cost_total_usd": r(self.cost_total_usd, 6),
@@ -208,23 +245,39 @@ def run_retrieval_suite(
     *,
     variant: str,
     ks: Sequence[int] = DEFAULT_KS,
+    scope_size: Callable[[RetrievalTask], int | None] | None = None,
 ) -> VariantReport:
     """Run every task's query once. Recall and MRR come from the labelled
-    tasks only; latency and cost from all of them."""
+    tasks only; latency and cost from all of them.
+
+    `scope_size` says how many chunks each task's search can choose from
+    (`corpus_scope`); recall@k and MRR then count a task only where that is
+    more than k (more than 1 for MRR). Without it every labelled task counts at
+    every k, which is right only for tasks that search the whole corpus.
+    """
     sink = MemorySink()
     rec = Recorder(sink)
     limit = max(ks)
     recalls: dict[int, list[float]] = {k: [] for k in ks}
     rrs: list[float] = []
+    labelled = missing = 0
 
     for task in tasks:
         with rec.run(task.id, variant=f"retrieval:{variant}"):
             with rec.step("retrieve", StepKind.RETRIEVAL) as step:
                 hits = retriever.search(task.query, limit=limit, **task.filters)
                 step.note(hits=len(hits))
-        if task.labelled:
-            for k in ks:
+        if not task.labelled:
+            continue
+        labelled += 1
+        size = scope_size(task) if scope_size else None
+        if size == 0:
+            missing += 1
+            continue
+        for k in ks:
+            if size is None or size > k:
                 recalls[k].append(recall_at_k(hits, task.relevant, k))
+        if size is None or size > 1:
             rrs.append(reciprocal_rank(hits, task.relevant))
 
     runs = sink.runs
@@ -234,9 +287,12 @@ def run_retrieval_suite(
     return VariantReport(
         variant=variant,
         n_queries=len(runs),
-        n_labelled=len(rrs),
-        recall_at_k={k: mean(v) for k, v in recalls.items()} if rrs else None,
+        n_labelled=labelled,
+        recall_at_k={k: (mean(v) if v else None) for k, v in recalls.items()} if labelled else None,
+        recall_n_at_k={k: len(v) for k, v in recalls.items()} if labelled else None,
         mrr=mean(rrs) if rrs else None,
+        mrr_n=len(rrs),
+        n_missing_document=missing,
         latency_p50_ms=percentile(latencies, 50) if runs else None,
         latency_p95_ms=percentile(latencies, 95) if runs else None,
         cost_total_usd=sum(costs) if runs else None,
@@ -268,7 +324,9 @@ def run_variants(
     for name in variants:
         try:
             retriever = make(name, corpus, strict=True)
-            report = run_retrieval_suite(retriever, tasks, variant=name, ks=ks)
+            report = run_retrieval_suite(
+                retriever, tasks, variant=name, ks=ks, scope_size=corpus_scope(corpus)
+            )
         except RetrievalUnavailable as exc:
             reports.append(VariantReport(variant=name, status="unavailable", reason=str(exc)))
             continue
@@ -297,16 +355,18 @@ def format_table(reports: Sequence[VariantReport], ks: Sequence[int] = DEFAULT_K
             continue
         labelled = rep.recall_at_k is not None
 
-        def cell(value: float | None, n: int) -> str:
-            return "-" if value is None else f"{value:.3f} (n={n})"
+        def cell(value: float | None, n: int | None) -> str:
+            if n is None:
+                return "-"
+            return f"- (n={n})" if value is None else f"{value:.3f} (n={n})"
 
         rows.append(
             [
                 rep.variant,
                 rep.status,
                 f"{rep.n_queries}",
-                *(cell(rep.recall_at_k[k] if labelled else None, rep.n_labelled) for k in ks),
-                cell(rep.mrr, rep.n_labelled),
+                *(cell(rep.recall_at_k[k], rep.recall_n_at_k[k]) if labelled else "-" for k in ks),
+                cell(rep.mrr, rep.mrr_n) if labelled else "-",
                 "-" if rep.latency_p50_ms is None else f"{rep.latency_p50_ms:.1f}",
                 "-" if rep.latency_p95_ms is None else f"{rep.latency_p95_ms:.1f}",
                 "-" if rep.cost_total_usd is None else f"{rep.cost_total_usd:.6f}",

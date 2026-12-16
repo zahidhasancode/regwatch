@@ -32,9 +32,10 @@ For each document you answer:
     q  save and quit
 
 For a relevant document with two or more headings, you are then shown them
-numbered and asked which passages a correct answer needs (`2,4-6`, or enter to
-skip). They are stored as `expected.relevant_citations`, which is what
-retrieval recall is scored against: whether search finds those passages.
+numbered and asked which passages a correct answer needs (`2,4-6`). They are
+stored as `expected.relevant_citations`, which is what retrieval recall is
+scored against: whether search finds those passages. Enter skips the question,
+and the document then does not count towards search accuracy at all.
 
 Saves after every decision, so stopping at any point loses nothing.
 """
@@ -116,7 +117,7 @@ def show_document(item: dict, text: str, chunks, *, n: int, total: int, chars: i
 
 def ask_articles(choices: list[str]) -> list[str]:
     """The headings the labeller picks out of `choices`; none on enter."""
-    print("  Which passages does a correct answer need? (scored as retrieval recall)")
+    print("  Which passages does a correct answer need? Search accuracy is scored on these.")
     width = 39
     cells = [
         f"{i:>3}. {h if len(h) <= width - 7 else h[: width - 8] + '…'}"
@@ -125,7 +126,10 @@ def ask_articles(choices: list[str]) -> list[str]:
     for row in range(0, len(cells), 2):
         print("  " + "".join(cell.ljust(width) for cell in cells[row : row + 2]).rstrip())
     while True:
-        answer = input("  numbers, e.g. 2,4-6 (enter to skip): ").strip()
+        answer = input(
+            "  numbers, e.g. 2,4-6 (enter: skip, and this document won't count "
+            "towards search accuracy): "
+        ).strip()
         try:
             return [choices[i - 1] for i in parse_picks(answer, len(choices))]
         except ValueError as exc:
