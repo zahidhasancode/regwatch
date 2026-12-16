@@ -260,6 +260,56 @@ calibrated against human labels first. Method in [docs/EVAL.md](docs/EVAL.md).
 
 CI fails the build if the success rate regresses below the gate.
 
+## Production checks
+
+Two jobs check the deployed system with real credentials. Both run only on
+`main`, never on a pull request, and reach AWS through OIDC with no AWS key
+stored in GitHub ([infra/README.md](infra/README.md)).
+
+| Job | When | What it checks | Cost per run |
+|---|---|---|---|
+| Smoke test, [`live.yml`](.github/workflows/live.yml) | Every push to `main`, and on demand | S3, the work queue and its dead-letter queue, the crawl schedule, the alarms, the crawler Lambda, and one real agent call on a document the crawler just confirmed | $0.0014 for the model call (one Claude Haiku 4.5 triage, 1,136 tokens), measured locally and in CI on 2026-12-05; $0.00007–$0.0006 for AWS, from measured Lambda billed durations on 2026-12-05 |
+| Production eval, [`eval-live.yml`](.github/workflows/eval-live.yml) | Weekly (Mondays 05:23 UTC): the production configuration. Monthly (the 1st, 05:53 UTC): every variant | The owner's golden set against the real model. Fails when accuracy drops by more than the noise at that n, or cost per document rises by more than an agreed margin | Not measured yet: it has not run |
+
+**Latest production eval:** not run yet. It needs at least 20 real labels and
+runs nothing, quotes nothing and gates nothing until the golden set on `main`
+has them. On 2026-12-17 it had none, only 3 placeholders.
+
+**History:** every run is kept at
+`s3://<raw bucket>/eval-history/<variant>/<UTC time>-<commit>.json`, one object
+per variant and run, with the date, commit, model ids, n, the per-task
+outcomes and the comparison with the previous run. Nothing is overwritten.
+
+**How a run fails.** Accuracy is compared on the tasks both runs scored. A
+drop fails only when the new rate falls below the 95% Wilson interval of the
+previous one at that n, since anything inside it is noise at that n. Cost per
+document is compared against a margin the owner agrees; until there is one, the
+change is reported on every run and never fails it. GitHub sends a failed
+scheduled run's notification to whoever last changed the workflow's cron lines.
+
+**What the eval will cost** is not measured yet. The figures it rests on are
+the real run its golden set is drawn from: 487 documents on Claude Haiku 4.5,
+2026-12-05, at $0.0016 per document on average. That splits into $0.0014 for a
+document triage dropped (n=475) and $0.0085 for one that got past triage
+(n=12). The labelling queue puts these two kinds in equal numbers first, so a
+golden set of the first 20 is about half of each.
+
+**Scheduled workflows switch themselves off.** In a public repository GitHub
+disables a scheduled workflow after 60 days with no repository activity
+(GitHub's documentation, checked 2026-12-17). Nothing fails when that happens;
+the runs just stop. To notice: no new object in `eval-history/` for a week, or
+
+```bash
+gh api repos/zahidhasancode/regwatch/actions/workflows --jq '.workflows[] | [.path, .state] | @tsv'
+```
+
+showing `eval-live.yml` in any state but `active`. To switch it back on:
+Actions, then Production eval, then **Enable workflow**; or
+
+```bash
+gh workflow enable eval-live.yml
+```
+
 ## Operating it
 
 - [docs/RUNBOOK.md](docs/RUNBOOK.md) — replaying a failed crawl, rolling back, disabling a source
