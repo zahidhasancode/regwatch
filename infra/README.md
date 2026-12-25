@@ -22,9 +22,9 @@ aws sts get-caller-identity --profile <your-profile>   # check the account id
 | SSM SecureString parameter | API key. Parameter Store is free; Secrets Manager is ~$0.40/secret/month | free |
 | EventBridge schedule | Daily crawl, 06:30 Madrid; `var.schedule_enabled` turns it on (it is on) | free |
 | IAM role, least privilege | Scoped to this project's own ARNs | free |
-| CloudWatch log groups, 14-day retention | Retention set explicitly — unset means forever, and forever costs | cents |
+| CloudWatch log groups, 30-day retention | Retention set explicitly — unset means forever, and forever costs. Longer than the dead-letter queue's 14 days, so the logs outlast a failed message | cents |
 | AWS Budget $10, 30% actual + 100% forecast | Fires *before* the money is spent | free |
-| SNS topic + 3 alarms | DLQ not empty; queue older than 30 minutes; crawler erroring | free tier |
+| SNS topic + 4 alarms | DLQ not empty, and a daily reminder while it stays that way; queue older than 30 minutes; a crawl failed | free tier |
 | GitHub OIDC provider + `regwatch-ci` role (`ci.tf`) | The live workflow reaches AWS with no stored secret | free |
 
 No database yet. Postgres is the one genuinely expensive piece (~€12–15/month
@@ -100,7 +100,7 @@ It checks the deployed stack end to end and writes `reports/smoke.json`:
 | `sqs` | Sends a canary to the work queue and waits for the crawler Lambda to log that it received it: queue, event source mapping and function, the real path |
 | `dlq` | The dead-letter queue is empty |
 | `schedule` | The crawl schedule exists and is `ENABLED` |
-| `alarms` | All three alarms exist and none is in `ALARM` |
+| `alarms` | The dead-letter queue, queue age and crawler error alarms exist and none is in `ALARM` |
 | `crawler` | Invokes the crawler on a one-document window, then finds that document in the bucket |
 | `agent` | Runs the agent once on that document, as `scripts/run_agent.py` does (Claude Haiku 4.5, the LexFlow AI profile), with the API key read from Parameter Store. Passes only if the trace in `reports/smoke.runs.jsonl` records a real Claude model id and a billed cost |
 

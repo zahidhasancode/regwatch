@@ -50,10 +50,21 @@ def test_only_the_failing_message_is_reported(stub_crawl):
     assert len(out["results"]) == 2, "the good messages still did their work"
 
 
-def test_malformed_json_is_reported_not_retried_forever(stub_crawl):
-    out = crawler.handler(sqs_event("this is not json"))
+@pytest.mark.parametrize("body", [json.dumps({"language": "boom"}), "this is not json"])
+def test_a_batch_that_wholly_failed_is_a_lambda_error(stub_crawl, caplog, body):
+    """The queue sends one message at a time, so this is every failed crawl.
+    Returning it as a batch item failure left Lambda's Errors metric at 0, and
+    the 2026-12-06 crawl failed three times without tripping the errors alarm."""
+    with pytest.raises(crawler.BatchFailed, match="m0"):
+        crawler.handler(sqs_event(body))
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "crawl_failed" in logged or "bad_message" in logged, "the cause is still logged"
+
+
+def test_a_malformed_message_does_not_run_a_crawl(stub_crawl):
+    out = crawler.handler(sqs_event("this is not json", json.dumps({"days": 1})))
     assert [f["itemIdentifier"] for f in out["batchItemFailures"]] == ["m0"]
-    assert stub_crawl == [], "a message that cannot parse should not run a crawl"
+    assert [c["days"] for c in stub_crawl] == [1]
 
 
 def test_direct_invocation_without_sqs_records(stub_crawl):

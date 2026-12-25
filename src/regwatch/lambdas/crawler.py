@@ -8,7 +8,7 @@ Deliberately needs no model and no API key: this stage only fetches documents
 into S3, so it can run daily from the first deploy at effectively zero cost.
 The agent runs separately, over what this leaves behind.
 
-Two things this handler does that a naive one would not:
+Three things this handler does that a naive one would not:
 
 * **Partial batch failures are reported.** With `ReportBatchItemFailures` on the
   event source mapping, returning the ids of the messages that failed means
@@ -17,6 +17,10 @@ Two things this handler does that a naive one would not:
 * **A failed document does not fail the crawl.** One regulator returning a 500
   should not discard the other forty-nine documents, so per-document errors are
   counted and logged and the run continues.
+* **A batch in which nothing succeeded is raised as an error.** Returning
+  `batchItemFailures` is a successful invocation as far as Lambda is concerned,
+  so the `Errors` metric stays at 0 and an alarm on it never fires. That hid a
+  crawl that failed three times on 2026-12-06 (docs/INCIDENTS.md).
 
 It also acknowledges smoke-test canaries, `{"task": "smoke", "id": "..."}`, by
 logging their id and doing nothing else. `scripts/smoke.py` sends one through
@@ -45,6 +49,10 @@ SMOKE_TASK = "smoke"
 
 class ConfigError(RuntimeError):
     pass
+
+
+class BatchFailed(RuntimeError):
+    """Every message in the batch failed, so the invocation itself has failed."""
 
 
 def _bucket() -> str:
@@ -131,7 +139,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     """SQS entry point.
 
     Returns `batchItemFailures` so only the messages that actually failed are
-    retried, rather than the whole batch.
+    retried, rather than the whole batch. If every message failed there is no
+    good one to protect, so it raises instead: SQS retries the same messages
+    either way, and Lambda counts an error that the alarm can see.
     """
     records = event.get("Records") or []
     if not records:
@@ -170,6 +180,10 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
             logger.exception(json.dumps({"event": "crawl_failed", "messageId": message_id}))
             failures.append({"itemIdentifier": message_id})
             _ = exc
+
+    if len(failures) == len(records):
+        ids = ", ".join(f["itemIdentifier"] for f in failures)
+        raise BatchFailed(f"all {len(failures)} message(s) in the batch failed: {ids}")
 
     return {"batchItemFailures": failures, "results": results}
 
