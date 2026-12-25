@@ -53,7 +53,8 @@ from __future__ import annotations
 import json
 import operator
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -63,11 +64,12 @@ from langgraph.types import Send, interrupt
 
 from ..corpus import Corpus
 from ..profiles import CRITERIA_RULE
-from ..telemetry import Recorder, StepKind
+from ..telemetry import NoActiveRunError, Recorder, StepKind
 from .figures import ungrounded_figures
 from .llm import LLM, Budget, BudgetExceeded, parse_json
 from .specialists import GENERALIST, SPECIALISTS, AggregationPolicy, candidates, finding
 from .specialists import aggregate as aggregate_findings
+from .tracing import Tracing
 
 Crew = Literal["langgraph", "crewai"]
 
@@ -184,6 +186,16 @@ class AgentConfig:
     budget: Budget = field(default_factory=Budget)
 
 
+def variant_name(cfg: AgentConfig) -> str:
+    """The step-3 variant a configuration runs, of the three a command line
+    can ask for: `single`, `route_all` or `specialists`."""
+    if cfg.mode == "single":
+        return "single"
+    if cfg.route_all:
+        return "route_all"
+    return "specialists"
+
+
 def _company(company: dict[str, Any]) -> str:
     """The company as JSON, criteria included. See regwatch/profiles.py for why
     the model must see the same relevance criteria a labeller does."""
@@ -225,9 +237,31 @@ class Agent:
     app: Any
     recorder: Recorder
     config: AgentConfig
+    #: Off unless the entry point built one from the environment. Off means
+    #: off: the graph runs with tracing disabled, whatever the shell says.
+    tracing: Tracing = field(default_factory=Tracing)
 
     def get_graph(self):
         return self.app.get_graph()
+
+    @contextmanager
+    def traced(self, document_id: str, *, variant: str) -> Iterator[str | None]:
+        """Invoke the graph inside this, and it is traced to LangSmith through
+        the redacting client, or not traced at all. The trace id goes into the
+        open run's metadata, so a run record and its trace can be joined."""
+        try:
+            record = self.recorder.current
+        except NoActiveRunError:
+            record = None
+        with self.tracing.scope(
+            variant=variant,
+            panel=self.config.crew,
+            document_id=document_id,
+            regwatch_run_id=record.run_id if record is not None else None,
+        ) as trace_id:
+            if trace_id and record is not None:
+                record.meta["trace_id"] = trace_id
+            yield trace_id
 
     def run(
         self,
@@ -251,7 +285,10 @@ class Agent:
         task_id = document.get("document_id", thread_id)
         # The crew is in the run's metadata, so traces from the two panels
         # can be told apart after the fact.
-        with self.recorder.run(task_id, variant=variant, crew=self.config.crew):
+        with (
+            self.recorder.run(task_id, variant=variant, crew=self.config.crew),
+            self.traced(task_id, variant=variant),
+        ):
             try:
                 out = self.app.invoke(initial_state(document, company), config=config)
                 if "__interrupt__" in out and approve is not None:
@@ -292,12 +329,15 @@ def build_agent(
     recorder: Recorder | None = None,
     config: AgentConfig | None = None,
     draft_llm: LLM | None = None,
+    tracing: Tracing | None = None,
 ) -> Agent:
     """Compile the graph. `llm` serves triage; `draft_llm` the rest, defaulting
-    to the same model so a single fake can drive the whole graph in tests."""
+    to the same model so a single fake can drive the whole graph in tests.
+    `tracing` sends runs to LangSmith; leave it out and nothing is sent."""
     cfg = config or AgentConfig()
     rec = recorder or Recorder()
     big = draft_llm or llm
+    trace = tracing or Tracing()
 
     run_panel = crew_panel(cfg.crew)
 
@@ -306,7 +346,10 @@ def build_agent(
     ) -> tuple[str, dict[str, Any]]:
         """One budgeted, recorded model call: the reply text, and its JSON."""
         cfg.budget.check()
-        with rec.step(step, StepKind.LLM, model=model_name, attempt=attempt) as st:
+        with (
+            rec.step(step, StepKind.LLM, model=model_name, attempt=attempt) as st,
+            trace.llm(step, system=system, user=user) as span,
+        ):
             reply = client.complete(system, user, max_tokens=cfg.max_tokens_per_call)
             st.usage(
                 tokens_in=reply.tokens_in,
@@ -315,6 +358,8 @@ def build_agent(
                 cache_write_tokens=reply.cache_write_tokens,
                 model=reply.model,
             )
+            # The same reported usage, priced by the same table, as the step.
+            span.record(reply)
             cfg.budget.record(reply)
             parsed = parse_json(reply.text)
             if "_parse_error" in parsed:
@@ -584,7 +629,7 @@ def build_agent(
     g.add_edge("repair", "cite_check")
     g.add_edge("approval", END)
 
-    return Agent(app=g.compile(checkpointer=MemorySaver()), recorder=rec, config=cfg)
+    return Agent(app=g.compile(checkpointer=MemorySaver()), recorder=rec, config=cfg, tracing=trace)
 
 
 def initial_state(document: dict[str, Any], company: dict[str, Any]) -> AgentState:
