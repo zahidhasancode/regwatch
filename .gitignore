@@ -16,6 +16,8 @@ dist/
 runs/
 *.jsonl
 reports/*.json
+reports/*.txt
+reports/eval-live/
 !reports/.gitkeep
 
 # Crawled documents. Refetchable, large, and third-party content — the store is

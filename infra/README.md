@@ -120,11 +120,13 @@ The checks need a crawler built from this repository: the canary and the
 `doc_ids` in the crawl summary are recent. If `sqs` or `crawler` fails with
 "predates", rebuild with `scripts/build_lambda.sh` and apply.
 
-## CI access: `ci.tf` and `.github/workflows/live.yml`
+## CI access: `ci.tf`, `.github/workflows/live.yml` and `eval-live.yml`
 
 The live workflow runs `make smoke` on every push to `main` and on manual
-dispatch. It holds no AWS key: it asks GitHub for a short-lived OIDC token and
-exchanges it for the `regwatch-ci` role's credentials, which last 15 minutes.
+dispatch; the production eval runs the golden set against the real model
+weekly and monthly. Neither holds an AWS key: each asks GitHub for a
+short-lived OIDC token and exchanges it for the `regwatch-ci` role's
+credentials, which last 15 minutes for the smoke test and an hour for the eval.
 
 - **Trust.** The role accepts a token only if its audience is
   `sts.amazonaws.com` and its subject is exactly this repository's `main`
@@ -133,11 +135,13 @@ exchanges it for the `regwatch-ci` role's credentials, which last 15 minutes.
   neither can assume it. The subject uses GitHub's immutable form, with the
   numeric owner and repository ids, so a recreated repository of the same name
   does not match.
-- **Permissions.** Exactly the calls `scripts/smoke.py` makes, on exactly these
-  resources: write and delete under `smoke/`, read `raw/eur-lex/`, send to the
-  work queue, read the DLQ depth, search the crawler's log group, invoke the
-  crawler, read the schedule and the three alarms, and read the API key
-  parameter for the agent check's one model call. It cannot change
+- **Permissions.** Exactly the calls `scripts/smoke.py` and
+  `scripts/eval_live.py` make, on exactly these resources: write and delete
+  under `smoke/`, read `raw/` (every source), list only `raw/` and
+  `eval-history/`, read and write `eval-history/` (no delete: the history is
+  append-only), send to the work queue, read the DLQ depth, search the
+  crawler's log group, invoke the crawler, read the schedule and the three
+  alarms, and read the API key parameter for the model calls. It cannot change
   infrastructure. The key is decrypted with the AWS managed `aws/ssm` key,
   whose key policy already allows that through Parameter Store, so the role
   has no KMS permission of its own.
