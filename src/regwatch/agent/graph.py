@@ -219,6 +219,39 @@ def _delimit(sources: list[dict[str, Any]]) -> str:
     return "<sources>\n" + "\n".join(parts) + "\n</sources>"
 
 
+def _words(text: str) -> str:
+    """Lower case, single spaces, no punctuation at either end: a heading reads
+    "Artículo 2.\\u2003Ámbito" in the source and "Artículo 2. Ámbito" in a brief."""
+    return " ".join(text.split()).casefold().strip(" .,:;[]")
+
+
+def is_retrieved(cited: str, sources: list[dict[str, Any]]) -> bool:
+    """Whether a citation names a document the model was given, or a section of
+    it the model was given.
+
+    `_delimit` labels each source with its document id and heading, so a model
+    that cites "BOE-A-2026-19632 Primero" is copying the label, and is right to.
+    A section may be cited by the start of its heading, up to a word boundary:
+    "Artículo 2" is "Artículo 2. Ámbito de aplicación", never "Artículo 29". A
+    section it was not given is not a source, even of a document that is.
+    """
+    wanted = _words(cited)
+    for s in sources:
+        doc_id = _words(s["doc_id"])
+        if wanted == doc_id:
+            return True
+        if not re.match(rf"{re.escape(doc_id)}[\s,:]", wanted):
+            continue
+        section, heading = _words(wanted[len(doc_id) :]), _words(s.get("heading") or "")
+        # "Artículo" alone starts every article's heading and names none.
+        if section == heading or (
+            section not in {"article", "artículo"}
+            and re.match(rf"{re.escape(section)}(?!\w)", heading)
+        ):
+            return True
+    return False
+
+
 def _assessment(company: dict[str, Any], title: str, sources: list[dict[str, Any]]) -> str:
     """What an assessor is asked about, in either panel: the LangGraph
     assessor's user prompt, and the CrewAI task's description."""
@@ -496,7 +529,7 @@ def build_agent(
             if not state.get("citations"):
                 errors.append("missing_citation")
             for cited in state.get("citations", []):
-                if cited not in available:
+                if not is_retrieved(cited, sources):
                     errors.append(f"uncited_source:{cited}")
 
             claimed = set(ARTICLE_RE.findall(brief))
