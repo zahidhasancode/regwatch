@@ -11,12 +11,43 @@ aws lambda invoke --function-name regwatch-dev-crawler \
 cat /tmp/out.json
 
 aws logs tail /aws/lambda/regwatch-dev-crawler --since 24h --format short \
-  | grep crawl_complete
+  | grep -E "crawl_complete|crawl_failed"
 ```
 
 A healthy run logs `crawl_complete` with `failed: 0`. A run where
 `not_modified` equals `discovered` means nothing changed, which is the normal
 state most days — not a fault.
+
+No alarm watches `failed`. It counts documents that could not be fetched, and each is
+tried again by the next crawl only while it is inside the 10-day window. One that fails
+every day until then is never fetched, so look at the `fetch_failed` lines when the
+count is not 0.
+
+## A crawl failed
+
+The `regwatch-dev-crawler-errors` email means one crawl attempt failed. SQS tries it
+twice more, 30 minutes apart, and only then moves the message to the dead-letter queue.
+
+1. Read the error while it is fresh. The logs are kept for 30 days:
+
+   ```bash
+   aws logs tail /aws/lambda/regwatch-dev-crawler --since 3h --format short \
+     | grep -A 30 crawl_failed
+   ```
+
+   A timeout or a crash logs no `crawl_failed`; look for `Task timed out` or `[ERROR]`.
+2. If a later attempt logged `crawl_complete`, there is nothing to repair.
+3. If all three failed, `regwatch-dev-dlq-not-empty` follows about 90 minutes after the
+   first attempt. Go to "Messages in the dead-letter queue".
+
+To check that the alarm still works, give the function a message it cannot read. This
+does not touch the queue; it should send one email within a few minutes:
+
+```bash
+aws lambda invoke --function-name regwatch-dev-crawler \
+  --cli-binary-format raw-in-base64-out \
+  --payload '{"Records":[{"messageId":"drill","body":"not json"}]}' /tmp/out.json
+```
 
 ## Health check
 
@@ -39,20 +70,26 @@ Queue age above 30 minutes means briefs will miss the 08:00 delivery.
 
 ## Messages in the dead-letter queue
 
+`regwatch-dev-dlq-not-empty` sends one email when a message arrives.
+`regwatch-dev-dlq-reminder` sends another at about 05:00 UTC every day until the queue is
+empty. SQS deletes the message after 14 days, whether or not anyone has read it.
+
 ```bash
 # look before replaying — the cause is usually in the message
 aws sqs receive-message --queue-url "$REGWATCH_DLQ_URL" --max-number-of-messages 10
 ```
 
-Replay once the cause is fixed:
+Replay once the cause is fixed. This moves every message back to the work queue, so
+the dead-letter queue is empty afterwards and the reminder stops:
 
 ```bash
-aws sqs receive-message --queue-url "$REGWATCH_DLQ_URL" --max-number-of-messages 10 \
-  | jq -r '.Messages[].Body' \
-  | while read -r body; do
-      aws sqs send-message --queue-url "$REGWATCH_QUEUE_URL" --message-body "$body"
-    done
+aws sqs start-message-move-task --source-arn "$(aws sqs get-queue-attributes \
+  --queue-url "$REGWATCH_DLQ_URL" --attribute-names QueueArn \
+  --query Attributes.QueueArn --output text)"
 ```
+
+Replaying a crawl is safe even if a later one has already covered the same days:
+documents that have not changed are not downloaded again.
 
 Note that a message which cannot be parsed will fail again however often it is
 replayed; the handler reports it as a batch item failure precisely so it lands

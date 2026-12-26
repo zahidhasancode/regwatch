@@ -297,6 +297,40 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   alarm_actions       = [aws_sns_topic.alarms.arn]
 }
 
+# An alarm notifies when it changes state, not while it stays in ALARM, so the
+# one above sends a single email for a message that may wait 14 days. This one
+# is true only between 05:00 and 06:00 UTC, so it goes back to OK and fires
+# again every morning until the queue is empty. The hour is before the day's
+# crawl can put anything new in the dead-letter queue (summer or winter time),
+# so a fresh failure is announced once, by the alarm above.
+resource "aws_cloudwatch_metric_alarm" "dlq_reminder" {
+  alarm_name          = "${local.name}-dlq-reminder"
+  alarm_description   = "Daily reminder: a failed message is still in the DLQ, and SQS deletes it after 14 days. See docs/RUNBOOK.md."
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+
+  metric_query {
+    id          = "reminder"
+    label       = "Messages in the DLQ, at 05:00 UTC only"
+    expression  = "IF(HOUR(dlq) == 5, dlq, 0)"
+    return_data = true
+  }
+
+  metric_query {
+    id = "dlq"
+    metric {
+      namespace   = "AWS/SQS"
+      metric_name = "ApproximateNumberOfMessagesVisible"
+      stat        = "Maximum"
+      period      = 300
+      dimensions  = { QueueName = aws_sqs_queue.dlq.name }
+    }
+  }
+}
+
 # The SLO: work must not sit in the queue. 30 minutes is the gap that would
 # make an 08:00 brief late.
 resource "aws_cloudwatch_metric_alarm" "queue_backing_up" {
@@ -362,16 +396,19 @@ resource "aws_lambda_event_source_mapping" "crawler" {
   }
 }
 
-# Something has to notice a function that is failing every run.
+# Something has to notice a failed crawl. One error is enough: the crawl runs once
+# a day and SQS retries it 30 minutes apart, so the old threshold of more than
+# two errors in an hour could never be reached. The handler raises when a crawl
+# fails, so this sees that as well as timeouts and crashes.
 resource "aws_cloudwatch_metric_alarm" "crawler_errors" {
   alarm_name          = "${local.name}-crawler-errors"
-  alarm_description   = "The crawler Lambda is erroring. See docs/RUNBOOK.md."
+  alarm_description   = "A crawl failed. SQS retries it twice, 30 minutes apart, before the DLQ. See docs/RUNBOOK.md."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   statistic           = "Sum"
   period              = 3600
   evaluation_periods  = 1
-  threshold           = 2
+  threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   dimensions          = { FunctionName = aws_lambda_function.crawler.function_name }
