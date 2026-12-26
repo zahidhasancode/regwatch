@@ -77,9 +77,52 @@ def spelled(text: str) -> set[str]:
     return {_SPELLED[w] for w in _WORD.findall(text.lower()) if w in _SPELLED}
 
 
+# "Articles 5.1, 23.1 and 246": the word, then the numbers that follow it.
+_ARTICLES = re.compile(
+    r"\b(?:articles?|art[íi]culos?|arts?\.)\s+\d+(?:\.\d+)*(?:\s*(?:,|and|or|y|o)\s*\d+(?:\.\d+)*)*",
+    re.IGNORECASE,
+)
+_SECTION = re.compile(r"(?<![\d.])(\d+)\.(\d+)(?![\d.]*\d)")
+# "1", "1 y 2", "primero". The separators need a comma or spaces, so a long word
+# can only be read one way and hostile text cannot make the match slow.
+_NUMBERS = r"((?:\w+(?:\s*,\s*|\s+(?:and|or|y|o)\s+))*\w+)"
+_SECTION_FIRST = re.compile(
+    rf"\b(?:apartados?|párrafos?|paragraphs?)\s+{_NUMBERS}\s+(?:del|of)\s+(?:art[íi]culo|article)\s+(\d+)",
+    re.IGNORECASE,
+)
+_ARTICLE_FIRST = re.compile(
+    rf"\b(?:art[íi]culo|article)\s+(\d+)\s*,?\s*(?:apartados?|párrafos?|paragraphs?)\s+{_NUMBERS}",
+    re.IGNORECASE,
+)
+
+
+def article_sections(source: str) -> set[str]:
+    """Every article section the source names, as "5.1", however it writes it:
+    "artículo 5.1", "Article 5(1)", "apartado 1 del artículo 5" or
+    "artículo 5, apartado 1"."""
+    named = {f"{a}.{b}" for a, b in _SECTION.findall(source)}
+    named |= {f"{a}.{b}" for a, b in re.findall(r"(?<!\d)(\d+)\((\d+)\)", source)}
+    pairs = [(a, b) for b, a in _SECTION_FIRST.findall(source)] + _ARTICLE_FIRST.findall(source)
+    for article, sections in pairs:
+        named |= {f"{article}.{n}" for n in figures(sections) | spelled(sections)}
+    return named
+
+
 def ungrounded_figures(brief: str, source: str) -> list[str]:
     """Figures in the brief that the source gives neither in digits nor in
     words. Citations in square brackets are not figures; they are checked on
-    their own."""
-    claimed = figures(_BRACKETED.sub(" ", brief))
-    return sorted(claimed - figures(source) - spelled(source), key=lambda f: (len(f), f))
+    their own.
+
+    Nor is "article 5.1" the figure 51. It names section 1 of article 5, which
+    Spanish law often writes "apartado 1 del artículo 5", so it is checked as
+    that. The count "51 occupations" is still a figure, and still caught.
+    """
+    text = _BRACKETED.sub(" ", brief)
+    cited: set[str] = set()
+
+    def take(match: re.Match[str]) -> str:
+        cited.update(f"{a}.{b}" for a, b in _SECTION.findall(match.group()))
+        return _SECTION.sub(" ", match.group())
+
+    claimed = figures(_ARTICLES.sub(take, text)) - figures(source) - spelled(source)
+    return sorted(claimed | (cited - article_sections(source)), key=lambda f: (len(f), f))
