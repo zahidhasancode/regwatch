@@ -11,10 +11,21 @@ Two endpoints, both verified against the live service on 2026-11-29:
 
 Things that cost an hour to discover, recorded so they do not cost it twice:
 
-* `application/xhtml+xml` and `application/pdf` return 200. **`text/html`,
-  `text/plain` and `application/xml` all return 404** with "does not hold a
-  content datastream of the requested type" — the format has to be one the
-  document actually has, and XHTML is the one to use for text.
+* `application/xhtml+xml` returns 200. **`text/html`, `text/plain` and
+  `application/xml` all return 404** with "does not hold a content datastream
+  of the requested type" — the format has to be one the document actually has,
+  and XHTML is the one to use for text.
+* A few documents have no XHTML, only a PDF: 6 of those catalogued between
+  1 September and 28 December 2026. It has to be asked for by its exact type,
+  `application/pdf;type=pdfa2a`. Plain `application/pdf` was a 404 for them.
+* `cdm:work_date_document` is the date of the act, and the act can be catalogued
+  much later. Of the 525 dated 1 October to 28 December 2026, 48 were
+  catalogued more than 10 days after their date, the latest after 71. So
+  discovery goes by `cdm:work_date_creation_legacy`, which all 525 have.
+* **The SPARQL endpoint gives different answers to the same question.** On
+  2026-12-29 one query returned 15, 40 or 52 documents, another 0, 11 or 15,
+  each time as a normal 200. It behaves like several copies of the catalogue
+  that are not in step. So discovery asks more than once and combines them.
 * `Accept-Language` takes a **three-letter** code (`eng`, `spa`), not `en`.
 * `cdm:work_date_document` on a *consolidated* text is the date the
   consolidation applies from, which is often in the future. A naive date query
@@ -60,22 +71,23 @@ LANGUAGE_URI = "http://publications.europa.eu/resource/authority/language/{code}
 # Only formats the service actually serves. Ordered by preference for text.
 CONTENT_TYPES = {
     "xhtml": "application/xhtml+xml",
-    "pdf": "application/pdf",
+    "pdf": "application/pdf;type=pdfa2a",
 }
 
 DISCOVERY_QUERY = """
 PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>
-SELECT ?celex ?date ?title WHERE {{
+SELECT DISTINCT ?celex ?date ?catalogued ?title WHERE {{
   ?work cdm:resource_legal_id_celex ?celex ;
-        cdm:work_date_document ?date .
+        cdm:work_date_document ?date ;
+        cdm:work_date_creation_legacy ?catalogued .
   ?exp cdm:expression_belongs_to_work ?work ;
        cdm:expression_uses_language <{language_uri}> ;
        cdm:expression_title ?title .
   FILTER(REGEX(STR(?celex), "{celex_pattern}"))
-  FILTER(?date >= "{since}"^^<http://www.w3.org/2001/XMLSchema#date>)
-  FILTER(?date <= "{until}"^^<http://www.w3.org/2001/XMLSchema#date>)
+  FILTER(?catalogued >= "{since}"^^<http://www.w3.org/2001/XMLSchema#date>)
+  FILTER(?catalogued <= "{until}"^^<http://www.w3.org/2001/XMLSchema#date>)
 }}
-ORDER BY DESC(?date)
+ORDER BY DESC(?catalogued)
 LIMIT {limit}
 """
 
@@ -86,6 +98,10 @@ NEW_LEGISLATION = "^3[0-9]{4}[RLD][0-9]+$"
 
 class EurLexError(RuntimeError):
     pass
+
+
+class NotAvailable(EurLexError):
+    """A 404: the document does not exist, or not in the format asked for."""
 
 
 @dataclass
@@ -100,6 +116,9 @@ class EurLexSource:
     language: str = "eng"
     celex_pattern: str = NEW_LEGISLATION
     limit: int = 200
+    # How often discovery asks the same question. Any one answer may be old, and
+    # a document missed by all of them is asked for again by the next crawl.
+    asks: int = 5
     timeout_s: float = 90.0
     max_attempts: int = 4
     client: httpx.Client | None = None
@@ -116,6 +135,7 @@ class EurLexSource:
     # ---------------------------------------------------------------- discovery
 
     def discover(self, since: date, until: date) -> Iterator[DocumentRef]:
+        """Documents catalogued between two dates, the latest first."""
         if since > until:
             raise ValueError(f"since ({since}) is after until ({until})")
 
@@ -126,30 +146,51 @@ class EurLexSource:
             until=until.isoformat(),
             limit=self.limit,
         )
-        payload = self._sparql(query)
-
-        for row in payload.get("results", {}).get("bindings", []):
+        found: dict[str, DocumentRef] = {}
+        failure: EurLexError | None = None
+        failures = 0
+        for _ in range(self.asks):
             try:
-                celex = row["celex"]["value"]
-                published = date.fromisoformat(row["date"]["value"][:10])
-                title = row["title"]["value"]
-            except (KeyError, ValueError) as exc:
-                logger.warning("skipping malformed SPARQL row: %s", exc)
+                payload = self._sparql(query)
+            except EurLexError as exc:
+                logger.warning("one discovery query failed: %s", exc)
+                failure = exc
+                failures += 1
                 continue
+            for row in payload.get("results", {}).get("bindings", []):
+                ref = self._ref(row)
+                if ref is not None:
+                    found.setdefault(ref.doc_id, ref)
+        if failure is not None and failures == self.asks:
+            raise failure
 
-            yield DocumentRef(
-                source=self.name,
-                doc_id=celex,
-                title=title,
-                published=published,
-                language=self.language,
-                url=f"{CELEX_BASE}/{celex}",
-                meta={
-                    "celex": celex,
-                    "attribution": ATTRIBUTION,
-                    "eurlex_url": f"https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:{celex}",
-                },
-            )
+        newest = sorted(found.values(), key=lambda r: r.meta["catalogued"], reverse=True)
+        yield from newest[: self.limit]
+
+    def _ref(self, row: dict[str, Any]) -> DocumentRef | None:
+        try:
+            celex = row["celex"]["value"]
+            published = date.fromisoformat(row["date"]["value"][:10])
+            catalogued = date.fromisoformat(row["catalogued"]["value"][:10])
+            title = row["title"]["value"]
+        except (KeyError, ValueError) as exc:
+            logger.warning("skipping malformed SPARQL row: %s", exc)
+            return None
+
+        return DocumentRef(
+            source=self.name,
+            doc_id=celex,
+            title=title,
+            published=published,
+            language=self.language,
+            url=f"{CELEX_BASE}/{celex}",
+            meta={
+                "celex": celex,
+                "catalogued": catalogued.isoformat(),
+                "attribution": ATTRIBUTION,
+                "eurlex_url": f"https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:{celex}",
+            },
+        )
 
     def _sparql(self, query: str) -> dict[str, Any]:
         response = self._request(
@@ -173,6 +214,7 @@ class EurLexSource:
         *,
         fmt: str = "xhtml",
         etag: str | None = None,
+        or_pdf: bool = False,
     ) -> FetchedDocument | None:
         """Fetch a document, or return None if it has not changed.
 
@@ -181,6 +223,10 @@ class EurLexSource:
         a re-crawl of unchanged documents from megabytes into nothing. Measured
         on 32026R2593: 79,696 bytes unconditionally, 0 bytes with a current
         ETag, and a full 200 again once the ETag is stale.
+
+        `or_pdf` takes the PDF of a document that has no XHTML. Leave it off
+        when the XHTML is already stored: a 404 may be one server's mistake, and
+        the PDF would replace the text.
         """
         if fmt not in CONTENT_TYPES:
             raise ValueError(f"fmt must be one of {sorted(CONTENT_TYPES)}, got {fmt!r}")
@@ -190,7 +236,12 @@ class EurLexSource:
         if etag:
             headers["If-None-Match"] = etag
 
-        response = self._request("GET", f"{CELEX_BASE}/{ref.doc_id}", headers=headers)
+        try:
+            response = self._request("GET", f"{CELEX_BASE}/{ref.doc_id}", headers=headers)
+        except NotAvailable:
+            if not or_pdf or fmt == "pdf":
+                raise
+            return self.fetch(ref, fmt="pdf", etag=etag)
 
         if response.status_code == 304:
             return None
@@ -234,7 +285,8 @@ class EurLexSource:
                         response.status_code,
                     )
                 else:
-                    raise EurLexError(f"{response.status_code} from {url}: {response.text[:200]}")
+                    kind = NotAvailable if response.status_code == 404 else EurLexError
+                    raise kind(f"{response.status_code} from {url}: {response.text[:200]}")
 
             if attempt < len(delays):
                 time.sleep(delay)

@@ -61,9 +61,10 @@ variable "crawl_days" {
   description = <<-EOT
     How many days back each crawl looks.
 
-    Deliberately wider than the schedule interval: EUR-Lex document dates are
-    not Official Journal publication dates, so a narrow window silently misses
-    documents. Overlap is free because the raw store is content-addressed.
+    Counted from the day a document was catalogued, not its own date. Wider than
+    the schedule interval on purpose: the catalogue does not always list
+    everything it has, so each document gets several chances. Overlap is free
+    because the raw store is content-addressed.
   EOT
   type        = number
   default     = 10

@@ -18,10 +18,37 @@ A healthy run logs `crawl_complete` with `failed: 0`. A run where
 `not_modified` equals `discovered` means nothing changed, which is the normal
 state most days — not a fault.
 
-No alarm watches `failed`. It counts documents that could not be fetched, and each is
-tried again by the next crawl only while it is inside the 10-day window. One that fails
-every day until then is never fetched, so look at the `fetch_failed` lines when the
-count is not 0.
+`failed` counts documents that could not be fetched. They are kept in
+`state/eur-lex-eng-failed.json` in the bucket and tried again by every crawl, also after
+the 10-day window has passed them.
+
+## Documents are overdue
+
+The `regwatch-dev-documents-overdue` email means at least one document has failed for 10
+days or more. It comes again after each daily crawl until the list is clear.
+
+1. See which ones, and since when:
+
+   ```bash
+   aws s3 cp "s3://$REGWATCH_BUCKET/state/eur-lex-eng-failed.json" -
+   ```
+
+2. Read the reason in the `fetch_failed` lines of the last crawl. A 404 means EUR-Lex has
+   neither the XHTML nor the PDF, so open the document's `eurlex_url` and look.
+3. If it will never be available, take its entry out of the file and upload it again.
+
+## Documents are missing
+
+Fetch everything catalogued in the last 30 days that is not in the bucket yet. This runs on
+your machine, because a window that long can pass the Lambda's 300-second timeout.
+Documents already held are not downloaded again:
+
+```bash
+python scripts/crawl.py --s3 "$REGWATCH_BUCKET" --days 30 --limit 500
+```
+
+EUR-Lex publishes a few documents only as a PDF. They are stored, and the agent sees the
+title, but nothing here reads the text of a PDF yet.
 
 ## A crawl failed
 
