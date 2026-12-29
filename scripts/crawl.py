@@ -116,9 +116,14 @@ def main() -> int:
         total_bytes = 0
 
         for ref in refs[: args.limit]:
-            known_etag = None if args.no_conditional else store.current_etag(ref.source, ref.doc_id)
+            held = store.metadata(ref.source, ref.doc_id) or {}
+            known_etag = None if args.no_conditional else held.get("etag")
+            options = {}
+            if args.source == "eur-lex":
+                # As in the Lambda: never let a PDF replace text already held.
+                options["or_pdf"] = not held or "pdf" in held.get("content_type", "")
             try:
-                doc = src.fetch(ref, etag=known_etag)
+                doc = src.fetch(ref, etag=known_etag, **options)
             except Exception as exc:  # noqa: BLE001 — one bad document must not stop the crawl
                 failed += 1
                 print(f"  FAIL {ref.doc_id}: {exc}")

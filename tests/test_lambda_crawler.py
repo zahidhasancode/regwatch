@@ -4,10 +4,14 @@ message handling and the failure reporting, which is where the bugs live."""
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 
 import pytest
 
 from regwatch.lambdas import crawler
+from regwatch.sources.base import DocumentRef, FetchedDocument
+from regwatch.sources.s3store import S3RawStore
+from test_s3store import FakeS3
 
 
 def sqs_event(*bodies: str) -> dict:
@@ -117,10 +121,6 @@ def test_a_smoke_canary_is_acknowledged_without_a_crawl(stub_crawl, caplog):
 
 def test_the_summary_names_the_documents_it_handled(monkeypatch):
     """So the smoke test can look them up in the bucket instead of trusting counts."""
-    from datetime import date
-
-    from regwatch.sources.base import DocumentRef, FetchedDocument
-
     refs = [
         DocumentRef("eur-lex", doc_id, "t", date(2026, 12, 1), "eng", f"u/{doc_id}")
         for doc_id in ("NEW", "SAME", "BROKEN")
@@ -139,7 +139,7 @@ def test_the_summary_names_the_documents_it_handled(monkeypatch):
         def discover(self, since, until):
             return iter(refs)
 
-        def fetch(self, ref, etag=None):
+        def fetch(self, ref, etag=None, or_pdf=False):
             if ref.doc_id == "BROKEN":
                 raise RuntimeError("500")
             if ref.doc_id == "SAME":
@@ -150,14 +150,143 @@ def test_the_summary_names_the_documents_it_handled(monkeypatch):
         def __init__(self, **_):
             pass
 
-        def current_etag(self, source, doc_id):
+        def metadata(self, source, doc_id):
             return None
 
         def put(self, doc):
             return "key", True
+
+        def read_state(self, name):
+            return None
+
+        def write_state(self, name, value):
+            pass
 
     monkeypatch.setattr(crawler, "EurLexSource", FakeSource)
     monkeypatch.setattr(crawler, "S3RawStore", FakeStore)
     summary = crawler.crawl(bucket="b", days=1, limit=3)
     assert summary["doc_ids"] == ["NEW", "SAME"]
     assert (summary["downloaded"], summary["not_modified"], summary["failed"]) == (1, 1, 1)
+
+
+# ------------------------------------------- documents that would not download
+
+
+class Crawls:
+    """Runs the real crawl, day by day, over a fake EUR-Lex and an in-memory S3."""
+
+    def __init__(self, monkeypatch):
+        self.today = date(2026, 12, 21)
+        self.listed: list[str] = []
+        self.broken: set[str] = set()
+        self.asked: list[tuple[str, bool]] = []
+        self.s3 = FakeS3()
+        outer = self
+
+        class Source:
+            def __init__(self, **_):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def discover(self, since, until):
+                for doc_id in outer.listed:
+                    yield DocumentRef("eur-lex", doc_id, "t", date(2026, 12, 18), "eng", "u")
+
+            def fetch(self, ref, etag=None, or_pdf=False):
+                outer.asked.append((ref.doc_id, or_pdf))
+                if ref.doc_id in outer.broken:
+                    raise RuntimeError("404")
+                kind = (
+                    "application/pdf" if ref.doc_id.startswith("PDF") else "application/xhtml+xml"
+                )
+                return FetchedDocument(ref, b"<html/>", kind)
+
+        class Today(date):
+            @classmethod
+            def today(cls):
+                return outer.today
+
+        monkeypatch.setattr(crawler, "EurLexSource", Source)
+        monkeypatch.setattr(crawler, "date", Today)
+        monkeypatch.setattr(
+            crawler, "S3RawStore", lambda bucket: S3RawStore(bucket=bucket, client=self.s3)
+        )
+
+    def run(self, *, after: int = 0, **kwargs) -> dict:
+        self.today += timedelta(days=after)
+        self.asked.clear()
+        return crawler.crawl(bucket="b", **kwargs)
+
+
+@pytest.fixture
+def crawls(monkeypatch) -> Crawls:
+    return Crawls(monkeypatch)
+
+
+def test_a_document_that_failed_is_tried_after_it_has_left_the_window(crawls):
+    """Five documents dated 18 December 2026 failed every day until the window
+    passed them, and nothing would ever have asked for them again."""
+    crawls.listed, crawls.broken = ["OK", "BROKEN"], {"BROKEN"}
+    assert crawls.run()["failed"] == 1
+
+    crawls.listed = ["OK"]
+    crawls.broken = set()
+    out = crawls.run(after=20)
+    assert out["retried"] == 1
+    assert "BROKEN" in out["doc_ids"]
+
+    assert crawls.run(after=1)["retried"] == 0, "once fetched, it is no longer waiting"
+
+
+def test_a_document_still_in_the_window_is_not_asked_for_twice(crawls):
+    crawls.listed, crawls.broken = ["OK", "BROKEN"], {"BROKEN"}
+    crawls.run()
+    crawls.run(after=1)
+    assert [doc_id for doc_id, _ in crawls.asked] == ["OK", "BROKEN"]
+
+
+def test_a_document_that_keeps_failing_is_reported(crawls, caplog):
+    def overdue() -> list[dict]:
+        logged = [r.getMessage() for r in caplog.records if "fetch_overdue" in r.getMessage()]
+        caplog.clear()
+        return [json.loads(m) for m in logged]
+
+    crawls.listed, crawls.broken = ["OK", "BROKEN"], {"BROKEN"}
+    crawls.run()
+    assert overdue() == []
+    assert crawls.run(after=9)["overdue"] == []
+    assert overdue() == [], "it may still arrive, and the window still covers it"
+
+    crawls.listed = ["OK"]
+    assert crawls.run(after=1)["overdue"] == ["BROKEN"]
+    assert overdue() == [{"event": "fetch_overdue", "doc_ids": ["BROKEN"]}]
+
+
+def test_the_limit_takes_new_documents_before_waiting_ones(crawls):
+    """The smoke test crawls with limit 1 and needs a document that downloads."""
+    crawls.listed, crawls.broken = ["BROKEN"], {"BROKEN"}
+    crawls.run()
+    crawls.listed = ["OK"]
+    assert crawls.run(after=20, limit=1)["doc_ids"] == ["OK"]
+    crawls.broken = set()
+    assert "BROKEN" in crawls.run(after=1)["doc_ids"], "and the waiting one is not forgotten"
+
+
+def test_an_empty_answer_for_a_whole_window_is_a_failed_crawl(crawls):
+    """In the year to 28 December 2026 the emptiest 10-day window had 13
+    documents, and the endpoint sometimes answers a normal 200 with none."""
+    with pytest.raises(crawler.NothingDiscovered, match="2026-12-11..2026-12-21"):
+        crawls.run(days=10)
+    assert crawls.run(days=2)["discovered"] == 0, "a weekend can be empty"
+
+
+def test_the_pdf_never_replaces_a_text_version_already_held(crawls):
+    crawls.listed = ["DOC", "PDF-ONLY"]
+    crawls.run()
+    crawls.run(after=1)
+    assert crawls.asked == [("DOC", False), ("PDF-ONLY", True)]

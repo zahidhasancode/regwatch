@@ -42,6 +42,19 @@ def test_a_waiting_dead_letter_is_announced_every_day():
     assert "aws_sns_topic.alarms.arn" in alarm
 
 
+def test_a_document_that_keeps_failing_sends_an_email():
+    """The filter matches a word in the crawler's log, so the two must agree."""
+    pattern = re.search(
+        r'pattern *= "(\w+)"',
+        block("resource", 'aws_cloudwatch_log_metric_filter" "documents_overdue'),
+    )[1]
+    crawler = (INFRA.parent / "src/regwatch/lambdas/crawler.py").read_text()
+    assert f'"event": "{pattern}"' in crawler
+    alarm = block("resource", 'aws_cloudwatch_metric_alarm" "documents_overdue')
+    assert number(alarm, "threshold") == 0
+    assert "aws_sns_topic.alarms.arn" in alarm
+
+
 def test_logs_outlive_the_failed_message():
     dlq_s = number(block("resource", 'aws_sqs_queue" "dlq'), "message_retention_seconds")
     variables = (INFRA / "variables.tf").read_text()

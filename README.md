@@ -339,8 +339,12 @@ Recorded because each one cost real time to find:
   consolidation takes effect, which is frequently in the future. An unfiltered
   date query returns documents dated 2028 and 2029. Consolidated CELEX ids start
   with `0`, so new legislation is matched with `^3[0-9]{4}[RLD][0-9]+$`.
-- Document date is not the Official Journal publication date, so crawl windows
-  must overlap generously.
+- A document's own date is not the day it was catalogued. Of the 525 acts dated
+  1 October to 28 December 2026, 48 were catalogued more than 10 days later, one
+  after 71. The crawl goes by the catalogue date, `cdm:work_date_creation_legacy`.
+- The SPARQL endpoint does not always give the same answer. On 2026-12-29 one
+  query returned 15, 40 or 52 documents, and another sometimes returned none,
+  each time with a normal 200. The crawl asks five times and combines the answers.
 - CELLAR honours **conditional requests**. Sending the stored `ETag` as
   `If-None-Match` returns `304` with an empty body for an unchanged document.
   Overlapping windows are therefore nearly free: a 20-document re-crawl went

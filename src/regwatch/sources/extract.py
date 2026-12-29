@@ -218,7 +218,12 @@ def chunk_document(
 ) -> tuple[str, list[Chunk]]:
     """Text and chunks from stored content, using the publisher's headings
     where it marks them. Every caller that chunks a stored document goes
-    through here, so the corpus, the labeller and the crawler agree."""
+    through here, so the corpus, the labeller and the crawler agree.
+
+    A PDF gives no text: nothing here can read one, and its bytes decoded as
+    XHTML would be indexed as if they were law."""
+    if isinstance(content, bytes) and content.startswith(b"%PDF"):
+        return "", []
     if is_boe_xml(content):
         text, spans = boe_text(content)
     else:

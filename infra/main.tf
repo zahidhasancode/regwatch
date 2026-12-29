@@ -414,3 +414,33 @@ resource "aws_cloudwatch_metric_alarm" "crawler_errors" {
   dimensions          = { FunctionName = aws_lambda_function.crawler.function_name }
   alarm_actions       = [aws_sns_topic.alarms.arn]
 }
+
+# A document that fails on its own does not fail the crawl, so the alarm above
+# never sees it. The crawler logs fetch_overdue, once per crawl, while any
+# document has been failing for 10 days. No crawl runs between one day and the
+# next, so the alarm returns to OK and sends the email again each day.
+resource "aws_cloudwatch_log_metric_filter" "documents_overdue" {
+  name           = "${local.name}-documents-overdue"
+  log_group_name = aws_cloudwatch_log_group.crawler.name
+  pattern        = "fetch_overdue"
+
+  metric_transformation {
+    name      = "DocumentsOverdue"
+    namespace = local.name
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "documents_overdue" {
+  alarm_name          = "${local.name}-documents-overdue"
+  alarm_description   = "A document has failed to download for 10 days or more. See docs/RUNBOOK.md."
+  namespace           = local.name
+  metric_name         = aws_cloudwatch_log_metric_filter.documents_overdue.metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+}
