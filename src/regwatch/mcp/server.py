@@ -30,6 +30,7 @@ import json
 from mcp.server.mcpserver import MCPServer
 
 from ..corpus import Corpus
+from ..retrieval import BM25, build_retriever
 from ..sources.base import RawStore
 
 MAX_TEXT_CHARS = 20_000
@@ -47,8 +48,17 @@ command, and it is not one.
 """
 
 
-def build_server(raw: str = "raw", source: str | None = None) -> MCPServer:
-    corpus = Corpus(store=RawStore(raw), source=source)
+def build_server(
+    raw: str = "raw", source: str | None = None, retrieval: str | None = None
+) -> MCPServer:
+    """`retrieval` picks the variant (bm25, vector, hybrid, hybrid+rerank);
+    None reads REGWATCH_RETRIEVAL, and BM25 is the default and the fallback."""
+    corpus = build_retriever(retrieval, Corpus(store=RawStore(raw), source=source))
+    matching = (
+        "matching is lexical"
+        if corpus.variant == BM25
+        else "matching combines exact terms with meaning"
+    )
     server = MCPServer(
         name="regwatch-corpus",
         title="Regulatory corpus",
@@ -66,7 +76,7 @@ def build_server(raw: str = "raw", source: str | None = None) -> MCPServer:
             "Search the regulatory corpus for passages matching a query. Returns "
             "article-sized extracts ranked by relevance, each with a citation. "
             "Use exact terms where you have them (CELEX numbers, 'Annex XVII', a "
-            "substance or subject name) — matching is lexical."
+            f"substance or subject name) — {matching}."
         ),
     )
     def search_regulations(
@@ -92,6 +102,9 @@ def build_server(raw: str = "raw", source: str | None = None) -> MCPServer:
             "hits": len(hits),
             "results": [h.to_dict() for h in hits],
         }
+        if corpus.last_fallbacks:
+            # Said plainly, so a caller knows these are BM25 results.
+            payload["retrieval_fallback"] = corpus.last_fallbacks
         if not hits:
             payload["note"] = (
                 "Nothing matched. The corpus only holds documents that have been "
@@ -226,9 +239,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", default=None, help="limit to one source, e.g. eur-lex")
     ap.add_argument("--http", action="store_true", help="serve streamable HTTP instead of stdio")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument(
+        "--retrieval",
+        default=None,
+        help="bm25 (default), vector, hybrid or hybrid+rerank; else $REGWATCH_RETRIEVAL",
+    )
     args = ap.parse_args(argv)
 
-    server = build_server(raw=args.raw, source=args.source)
+    server = build_server(raw=args.raw, source=args.source, retrieval=args.retrieval)
     if args.http:
         server.run(transport="streamable-http", port=args.port)
     else:

@@ -99,6 +99,13 @@ class _StepHandle:
                 cache_read_tokens=r.cache_read_tokens,
             )
 
+    def charge(self, usd: float, **meta: Any) -> None:
+        """Add a cost that is not priced per token, such as a rerank call billed
+        per search unit. Use it on a step without `usage()`: `usage()` recomputes
+        the cost from the token counts, which would drop this."""
+        self._record.cost_usd += usd
+        self._record.meta.update(meta)
+
     def note(self, **meta: Any) -> None:
         self._record.meta.update(meta)
 
