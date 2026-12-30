@@ -61,9 +61,10 @@ variable "crawl_days" {
   description = <<-EOT
     How many days back each crawl looks.
 
-    Deliberately wider than the schedule interval: EUR-Lex document dates are
-    not Official Journal publication dates, so a narrow window silently misses
-    documents. Overlap is free because the raw store is content-addressed.
+    Counted from the day a document was catalogued, not its own date. Wider than
+    the schedule interval on purpose: the catalogue does not always list
+    everything it has, so each document gets several chances. Overlap is free
+    because the raw store is content-addressed.
   EOT
   type        = number
   default     = 10
@@ -99,9 +100,20 @@ variable "budget_alert_email" {
 }
 
 variable "log_retention_days" {
-  description = "CloudWatch log retention. Never leave this unset — indefinite retention is a quiet, permanent cost."
+  description = <<-EOT
+    CloudWatch log retention. Never leave this unset — indefinite retention is a
+    quiet, permanent cost. Longer than the 14 days the dead-letter queue keeps a
+    message, so the logs that explain a failure outlive the failed message. At
+    14 days they expired together, and the cause of the 2026-12-06 failure went
+    with them (docs/INCIDENTS.md).
+  EOT
   type        = number
-  default     = 14
+  default     = 30
+
+  validation {
+    condition     = var.log_retention_days > 14
+    error_message = "Logs must outlive the dead-letter queue's 14-day message retention."
+  }
 }
 
 variable "raw_ia_transition_days" {

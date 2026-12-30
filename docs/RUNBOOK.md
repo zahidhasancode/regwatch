@@ -11,12 +11,70 @@ aws lambda invoke --function-name regwatch-dev-crawler \
 cat /tmp/out.json
 
 aws logs tail /aws/lambda/regwatch-dev-crawler --since 24h --format short \
-  | grep crawl_complete
+  | grep -E "crawl_complete|crawl_failed"
 ```
 
 A healthy run logs `crawl_complete` with `failed: 0`. A run where
 `not_modified` equals `discovered` means nothing changed, which is the normal
 state most days — not a fault.
+
+`failed` counts documents that could not be fetched. They are kept in
+`state/eur-lex-eng-failed.json` in the bucket and tried again by every crawl, also after
+the 10-day window has passed them.
+
+## Documents are overdue
+
+The `regwatch-dev-documents-overdue` email means at least one document has failed for 10
+days or more. It comes again after each daily crawl until the list is clear.
+
+1. See which ones, and since when:
+
+   ```bash
+   aws s3 cp "s3://$REGWATCH_BUCKET/state/eur-lex-eng-failed.json" -
+   ```
+
+2. Read the reason in the `fetch_failed` lines of the last crawl. A 404 means EUR-Lex has
+   neither the XHTML nor the PDF, so open the document's `eurlex_url` and look.
+3. If it will never be available, take its entry out of the file and upload it again.
+
+## Documents are missing
+
+Fetch everything catalogued in the last 30 days that is not in the bucket yet. This runs on
+your machine, because a window that long can pass the Lambda's 300-second timeout.
+Documents already held are not downloaded again:
+
+```bash
+python scripts/crawl.py --s3 "$REGWATCH_BUCKET" --days 30 --limit 500
+```
+
+EUR-Lex publishes a few documents only as a PDF. They are stored, and the agent sees the
+title, but nothing here reads the text of a PDF yet.
+
+## A crawl failed
+
+The `regwatch-dev-crawler-errors` email means one crawl attempt failed. SQS tries it
+twice more, 30 minutes apart, and only then moves the message to the dead-letter queue.
+
+1. Read the error while it is fresh. The logs are kept for 30 days:
+
+   ```bash
+   aws logs tail /aws/lambda/regwatch-dev-crawler --since 3h --format short \
+     | grep -A 30 crawl_failed
+   ```
+
+   A timeout or a crash logs no `crawl_failed`; look for `Task timed out` or `[ERROR]`.
+2. If a later attempt logged `crawl_complete`, there is nothing to repair.
+3. If all three failed, `regwatch-dev-dlq-not-empty` follows about 90 minutes after the
+   first attempt. Go to "Messages in the dead-letter queue".
+
+To check that the alarm still works, give the function a message it cannot read. This
+does not touch the queue; it should send one email within a few minutes:
+
+```bash
+aws lambda invoke --function-name regwatch-dev-crawler \
+  --cli-binary-format raw-in-base64-out \
+  --payload '{"Records":[{"messageId":"drill","body":"not json"}]}' /tmp/out.json
+```
 
 ## Health check
 
@@ -39,20 +97,26 @@ Queue age above 30 minutes means briefs will miss the 08:00 delivery.
 
 ## Messages in the dead-letter queue
 
+`regwatch-dev-dlq-not-empty` sends one email when a message arrives.
+`regwatch-dev-dlq-reminder` sends another at about 05:00 UTC every day until the queue is
+empty. SQS deletes the message after 14 days, whether or not anyone has read it.
+
 ```bash
 # look before replaying — the cause is usually in the message
 aws sqs receive-message --queue-url "$REGWATCH_DLQ_URL" --max-number-of-messages 10
 ```
 
-Replay once the cause is fixed:
+Replay once the cause is fixed. This moves every message back to the work queue, so
+the dead-letter queue is empty afterwards and the reminder stops:
 
 ```bash
-aws sqs receive-message --queue-url "$REGWATCH_DLQ_URL" --max-number-of-messages 10 \
-  | jq -r '.Messages[].Body' \
-  | while read -r body; do
-      aws sqs send-message --queue-url "$REGWATCH_QUEUE_URL" --message-body "$body"
-    done
+aws sqs start-message-move-task --source-arn "$(aws sqs get-queue-attributes \
+  --queue-url "$REGWATCH_DLQ_URL" --attribute-names QueueArn \
+  --query Attributes.QueueArn --output text)"
 ```
+
+Replaying a crawl is safe even if a later one has already covered the same days:
+documents that have not changed are not downloaded again.
 
 Note that a message which cannot be parsed will fail again however often it is
 replayed; the handler reports it as a batch item failure precisely so it lands

@@ -13,6 +13,7 @@ from regwatch.agent.graph import (
     CrewUnavailable,
     build_agent,
     crew_panel,
+    is_retrieved,
     outcome,
     run_once,
 )
@@ -158,6 +159,88 @@ def test_citing_a_document_that_was_not_retrieved_fails_the_check():
     assert out["repairs"] == 1, "the bad citation should have triggered one repair"
     assert out["cite_errors"] == []
     assert out["approved"] is True
+
+
+# The sections as the graph hands them to the model, em space and all. The first
+# evaluation of the specialists (2026-12-26) lost correct briefs on this ruling:
+# they cited "BOE-A-2026-19632 Primero", a section they had been given, and the
+# check called it an uncited source because it only knew bare document ids.
+RULING = [
+    {"doc_id": "BOE-A-2026-19632", "heading": heading, "citation": f"BOE-A-2026-19632 {heading}"}
+    for heading in ("Primero.", "Artículo 2.\u2003Ámbito de aplicación.", "ANEXO", "Preamble")
+]
+
+
+@pytest.mark.parametrize(
+    "cited",
+    [
+        "BOE-A-2026-19632",
+        "BOE-A-2026-19632 Primero",
+        "BOE-A-2026-19632 Primero.",
+        "[BOE-A-2026-19632 Primero]",
+        "BOE-A-2026-19632 Artículo 2",
+        "BOE-A-2026-19632 Artículo 2. Ámbito de aplicación.",
+        "BOE-A-2026-19632 anexo",
+        "BOE-A-2026-19632, Preamble",
+    ],
+)
+def test_a_document_or_a_section_the_model_was_given_can_be_cited(cited):
+    assert is_retrieved(cited, RULING)
+
+
+@pytest.mark.parametrize(
+    "cited",
+    [
+        "",
+        "Primero",  # no document
+        "BOE-A-2026-99999",  # another document
+        "BOE-A-2026-99999 Primero",
+        "BOE-A-2026-196321",  # an id that only starts like the real one
+        "BOE-A-2026-1963",
+        "BOE-A-2026-19632 Quinto",  # a section it was never shown
+        "BOE-A-2026-19632 Artículo 29",  # not Artículo 2
+        "BOE-A-2026-19632 Artículo",  # names no section
+        "BOE-A-2026-19632 Prim",
+    ],
+)
+def test_a_document_or_a_section_the_model_was_not_given_cannot(cited):
+    assert not is_retrieved(cited, RULING)
+
+
+def test_a_section_heading_only_counts_for_its_own_document():
+    sources = [*RULING, {"doc_id": "BOE-A-2026-4944", "heading": "Segundo.", "citation": "x"}]
+    assert is_retrieved("BOE-A-2026-4944 Segundo", sources)
+    assert not is_retrieved("BOE-A-2026-19632 Segundo", sources)
+
+
+def test_citing_the_section_label_from_the_prompt_passes_the_check(corpus):
+    # The label is copied from the prompt the model really gets, so the prompt
+    # and the check cannot drift apart again.
+    llm = scripted(
+        j(maybe_relevant=True, why="y"),
+        j(relevant=True, why="y", confidence="high"),
+        j(
+            brief="Providers must keep documentation [32026D2611 Article 1].",
+            citations=["32026D2611 Article 1"],
+        ),
+    )
+    out = run_once(build_agent(llm=llm, corpus=corpus), DOC, COMPANY, thread_id="s1", approve=True)
+
+    assert 'citation="32026D2611 Article 1"' in llm.prompts[-1][1]
+    assert out["cite_errors"] == []
+    assert out.get("repairs", 0) == 0, "a correct brief must not cost a repair"
+    assert out["approved"] is True
+
+
+def test_citing_a_section_that_was_not_retrieved_never_reaches_a_human(corpus):
+    bad = j(brief="Something [32026D2611 Article 7].", citations=["32026D2611 Article 7"])
+    llm = scripted(
+        j(maybe_relevant=True, why="y"), j(relevant=True, why="y", confidence="high"), bad, bad
+    )
+    out = run_once(build_agent(llm=llm, corpus=corpus), DOC, COMPANY, thread_id="s2", approve=True)
+
+    assert "uncited_source:32026D2611 Article 7" in out["cite_errors"]
+    assert out.get("approved") is None
 
 
 def test_invented_article_number_is_caught():

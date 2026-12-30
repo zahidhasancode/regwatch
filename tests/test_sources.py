@@ -31,11 +31,13 @@ SPARQL_BODY = {
             {
                 "celex": {"type": "literal", "value": "32026R2593"},
                 "date": {"type": "literal", "value": "2026-11-25"},
+                "catalogued": {"type": "literal", "value": "2026-11-27"},
                 "title": {"type": "literal", "value": "Commission Regulation (EU) 2026/2593"},
             },
             {
                 "celex": {"type": "literal", "value": "32026D2611"},
                 "date": {"type": "literal", "value": "2026-11-26"},
+                "catalogued": {"type": "literal", "value": "2026-11-26"},
                 "title": {
                     "type": "literal",
                     "value": "Commission Implementing Decision (EU) 2026/2611",
@@ -136,6 +138,77 @@ def test_non_json_from_sparql_is_a_clear_error():
             list(src.discover(date(2026, 11, 1), date(2026, 11, 29)))
 
 
+def rows(*found: tuple[str, str, str]) -> dict:
+    """A SPARQL answer of (celex, act's own date, date catalogued)."""
+    return {
+        "results": {
+            "bindings": [
+                {
+                    "celex": {"value": celex},
+                    "date": {"value": day},
+                    "catalogued": {"value": catalogued},
+                    "title": {"value": f"Title of {celex}"},
+                }
+                for celex, day, catalogued in found
+            ]
+        }
+    }
+
+
+def test_discover_searches_by_the_date_a_document_was_catalogued():
+    """32026R2643 is dated 1 December and was catalogued on the 23rd. Searching
+    by its own date, a 10-day window had closed on it before it existed."""
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["query"] = dict(httpx.QueryParams(request.content.decode()))["query"]
+        return httpx.Response(200, json=rows(("32026R2643", "2026-12-01", "2026-12-23")))
+
+    with make_source(handler) as src:
+        (ref,) = src.discover(date(2026, 12, 15), date(2026, 12, 25))
+
+    assert "cdm:work_date_creation_legacy ?catalogued" in seen["query"]
+    assert 'FILTER(?catalogued >= "2026-12-15"' in seen["query"]
+    assert "FILTER(?date" not in seen["query"]
+    assert ref.published == date(2026, 12, 1), "the act keeps its own date"
+    assert ref.meta["catalogued"] == "2026-12-23"
+
+
+def test_discover_combines_the_answers_of_servers_that_disagree():
+    """The endpoint answers from copies that are not in step: on 2026-12-29 the
+    same query returned 15, 40 or 52 documents, and sometimes none, always as a
+    normal 200."""
+    old = ("32026D2838", "2026-12-18", "2026-12-21")
+    new = ("32026D2862", "2026-12-17", "2026-12-23")
+    answers = iter([rows(), rows(old), rows(new, old), rows(old), rows()])
+
+    with make_source(lambda _r: httpx.Response(200, json=next(answers))) as src:
+        refs = list(src.discover(date(2026, 12, 18), date(2026, 12, 28)))
+
+    assert [r.doc_id for r in refs] == ["32026D2862", "32026D2838"], "newest first, no doubles"
+
+
+def test_discover_applies_the_limit_to_the_combined_answer():
+    a, b = ("32026R0001", "2026-12-18", "2026-12-21"), ("32026R0002", "2026-12-18", "2026-12-22")
+    answers = iter([rows(a), rows(b), rows(a), rows(b), rows(a)])
+    with make_source(lambda _r: httpx.Response(200, json=next(answers))) as src:
+        src.limit = 1
+        assert [r.doc_id for r in src.discover(date(2026, 12, 18), date(2026, 12, 28))] == [
+            "32026R0002"
+        ]
+
+
+def test_discover_survives_one_bad_answer_but_not_only_bad_ones():
+    good = rows(("32026D2838", "2026-12-18", "2026-12-21"))
+    answers = iter([httpx.Response(400, text="bad"), *[httpx.Response(200, json=good)] * 4])
+    with make_source(lambda _r: next(answers)) as src:
+        assert len(list(src.discover(date(2026, 12, 18), date(2026, 12, 28)))) == 1
+
+    with make_source(lambda _r: httpx.Response(400, text="bad")) as src:
+        with pytest.raises(EurLexError, match="400"):
+            list(src.discover(date(2026, 12, 18), date(2026, 12, 28)))
+
+
 # ---------------------------------------------------------------------- fetch
 
 
@@ -178,6 +251,49 @@ def test_404_is_not_retried():
             src.fetch(ref)
 
     assert calls["n"] == 1, "a missing format will never appear; retrying wastes the budget"
+
+
+PDF_REF = DocumentRef("eur-lex", "32026R2836", "t", date(2026, 12, 18), "eng", "u")
+
+
+def pdf_only(request: httpx.Request) -> httpx.Response:
+    """32026R2836 as the live service answers for it: no XHTML, and the PDF only
+    under its exact type. Plain application/pdf is a 404."""
+    if request.headers["accept"] == "application/pdf;type=pdfa2a":
+        return httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
+    return httpx.Response(404, text="does not hold a content datastream")
+
+
+def test_a_document_published_only_as_pdf_can_be_fetched():
+    with make_source(pdf_only) as src:
+        doc = src.fetch(PDF_REF, or_pdf=True)
+    assert doc.content == b"%PDF-1.7"
+    assert doc.content_type == "application/pdf"
+
+
+def test_the_pdf_is_only_taken_when_asked_for():
+    """The caller holding the XHTML must not have it replaced by a PDF because
+    one server did not find the XHTML today."""
+    with make_source(pdf_only) as src:
+        with pytest.raises(EurLexError, match="404"):
+            src.fetch(PDF_REF)
+
+
+def test_a_server_error_is_not_a_reason_to_take_the_pdf():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "pdf" not in request.headers["accept"]
+        return httpx.Response(503, text="busy")
+
+    src = make_source(handler)
+    src.max_attempts = 1
+    with pytest.raises(EurLexError, match="failed after"):
+        src.fetch(PDF_REF, or_pdf=True)
+
+
+def test_a_pdf_has_no_text_rather_than_garbage():
+    from regwatch.sources.extract import chunk_document
+
+    assert chunk_document(b"%PDF-1.7\n1 0 obj <</Type /Catalog>>", doc_id="X") == ("", [])
 
 
 def test_500_is_retried_then_succeeds():

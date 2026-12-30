@@ -172,6 +172,22 @@ class S3RawStore:
         found.sort(key=lambda m: str(m.get("published", "")), reverse=True)
         yield from found
 
+    # ----------------------------------------------------------------- state
+
+    def read_state(self, name: str) -> Any:
+        """A small JSON note a crawl leaves for the next one, or None. Kept
+        outside `raw/`, so nothing takes it for a document."""
+        raw = self._get_bytes(f"state/{name}.json")
+        return json.loads(raw) if raw else None
+
+    def write_state(self, name: str, value: Any) -> None:
+        self._client.put_object(
+            Bucket=self.bucket,
+            Key=f"state/{name}.json",
+            Body=json.dumps(value, indent=2, ensure_ascii=False).encode("utf-8"),
+            ContentType="application/json",
+        )
+
     def _list(self, prefix: str) -> list[str]:
         keys: list[str] = []
         token: str | None = None

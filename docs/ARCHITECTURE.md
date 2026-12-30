@@ -59,6 +59,10 @@ a client because the capability is absent.
 | Company profile | Yes | Supplied by the user at sign-up |
 | Model output | **No** | Validated against a schema; citations checked against retrieved sources |
 
+Optional LangSmith tracing sends a run's shape, ids, votes, tokens and cost to a third
+party, and never the profile, the source text, the prompts or the model's words. What
+crosses that boundary is an allow-list in `agent/tracing.py`, listed in the README.
+
 A regulatory PDF can contain text aimed at the agent. The defence is architectural: the
 model has no capability worth hijacking. The injection suite in
 `evals/golden/adversarial.json` keeps this honest as a regression test.

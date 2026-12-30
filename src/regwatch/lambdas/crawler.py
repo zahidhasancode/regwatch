@@ -8,7 +8,7 @@ Deliberately needs no model and no API key: this stage only fetches documents
 into S3, so it can run daily from the first deploy at effectively zero cost.
 The agent runs separately, over what this leaves behind.
 
-Two things this handler does that a naive one would not:
+Things this handler does that a naive one would not:
 
 * **Partial batch failures are reported.** With `ReportBatchItemFailures` on the
   event source mapping, returning the ids of the messages that failed means
@@ -17,6 +17,15 @@ Two things this handler does that a naive one would not:
 * **A failed document does not fail the crawl.** One regulator returning a 500
   should not discard the other forty-nine documents, so per-document errors are
   counted and logged and the run continues.
+* **A failed document is remembered.** It is written to `state/` in the bucket
+  and tried by every later crawl until it downloads, even when the window has
+  moved past it. After `OVERDUE_DAYS` it is logged as `fetch_overdue`.
+* **An empty answer is not believed.** The catalogue sometimes answers with no
+  documents and a normal 200, which would look like a quiet week.
+* **A batch in which nothing succeeded is raised as an error.** Returning
+  `batchItemFailures` is a successful invocation as far as Lambda is concerned,
+  so the `Errors` metric stays at 0 and an alarm on it never fires. That hid a
+  crawl that failed three times on 2026-12-06 (docs/INCIDENTS.md).
 
 It also acknowledges smoke-test canaries, `{"task": "smoke", "id": "..."}`, by
 logging their id and doing nothing else. `scripts/smoke.py` sends one through
@@ -30,9 +39,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+from dataclasses import asdict
 from datetime import date, timedelta
 from typing import Any
 
+from ..sources.base import DocumentRef
 from ..sources.eurlex import EurLexSource
 from ..sources.s3store import S3RawStore
 
@@ -42,9 +53,25 @@ logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 SMOKE_TASK = "smoke"
 
+#: A window this long is never empty: in the year to 2026-12-28 the emptiest
+#: 10-day window had 13 documents catalogued in it, and the fullest 140.
+NEVER_EMPTY_DAYS = 10
+
+#: How long a document may fail before it is reported. The same 10 days as the
+#: window: from then on only the list of failures still asks for it.
+OVERDUE_DAYS = 10
+
 
 class ConfigError(RuntimeError):
     pass
+
+
+class NothingDiscovered(RuntimeError):
+    """No documents in a window that always has some."""
+
+
+class BatchFailed(RuntimeError):
+    """Every message in the batch failed, so the invocation itself has failed."""
 
 
 def _bucket() -> str:
@@ -78,6 +105,8 @@ def crawl(
         "changed": 0,
         "not_modified": 0,
         "failed": 0,
+        "retried": 0,
+        "overdue": [],
         "bytes": 0,
         # Which documents this run fetched or confirmed unchanged, so a caller
         # can check them in the bucket rather than trust the counts.
@@ -87,13 +116,27 @@ def crawl(
     with EurLexSource(language=language, limit=limit) as src:
         refs = list(src.discover(since, until))
         summary["discovered"] = len(refs)
+        if not refs and days >= NEVER_EMPTY_DAYS:
+            raise NothingDiscovered(f"EUR-Lex listed no documents for {since}..{until}")
+
+        # Documents an earlier crawl could not fetch: {doc_id: {since, ref}}.
+        state = f"eur-lex-{language}-failed"
+        waiting: dict[str, Any] = store.read_state(state) or {}
+        before = json.dumps(waiting)
+        listed = {ref.doc_id for ref in refs}
+        refs += [_load(w["ref"]) for doc_id, w in waiting.items() if doc_id not in listed]
+        # New documents first, so a long list of failures cannot crowd them out.
+        refs = refs[:limit]
+        summary["retried"] = max(0, len(refs) - summary["discovered"])
 
         for ref in refs:
             try:
-                etag = store.current_etag(ref.source, ref.doc_id)
-                doc = src.fetch(ref, etag=etag)
+                held = store.metadata(ref.source, ref.doc_id) or {}
+                has_text = bool(held) and "pdf" not in held.get("content_type", "")
+                doc = src.fetch(ref, etag=held.get("etag"), or_pdf=not has_text)
             except Exception as exc:  # noqa: BLE001 — one document must not stop the crawl
                 summary["failed"] += 1
+                waiting.setdefault(ref.doc_id, {"since": until.isoformat(), "ref": _dump(ref)})
                 logger.warning(
                     json.dumps(
                         {"event": "fetch_failed", "doc_id": ref.doc_id, "error": str(exc)[:300]}
@@ -101,6 +144,7 @@ def crawl(
                 )
                 continue
 
+            waiting.pop(ref.doc_id, None)
             if doc is None:
                 summary["not_modified"] += 1
                 summary["doc_ids"].append(ref.doc_id)
@@ -123,15 +167,36 @@ def crawl(
                     )
                 )
 
+    if json.dumps(waiting) != before:
+        store.write_state(state, waiting)
+    summary["overdue"] = sorted(
+        doc_id
+        for doc_id, w in waiting.items()
+        if (until - date.fromisoformat(w["since"])).days >= OVERDUE_DAYS
+    )
+    if summary["overdue"]:
+        # An alarm counts this event (infra/main.tf), so keep its name.
+        logger.error(json.dumps({"event": "fetch_overdue", "doc_ids": summary["overdue"]}))
+
     logger.info(json.dumps({"event": "crawl_complete", **summary}))
     return summary
+
+
+def _dump(ref: DocumentRef) -> dict[str, Any]:
+    return {**asdict(ref), "published": ref.published.isoformat()}
+
+
+def _load(saved: dict[str, Any]) -> DocumentRef:
+    return DocumentRef(**{**saved, "published": date.fromisoformat(saved["published"])})
 
 
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     """SQS entry point.
 
     Returns `batchItemFailures` so only the messages that actually failed are
-    retried, rather than the whole batch.
+    retried, rather than the whole batch. If every message failed there is no
+    good one to protect, so it raises instead: SQS retries the same messages
+    either way, and Lambda counts an error that the alarm can see.
     """
     records = event.get("Records") or []
     if not records:
@@ -170,6 +235,10 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
             logger.exception(json.dumps({"event": "crawl_failed", "messageId": message_id}))
             failures.append({"itemIdentifier": message_id})
             _ = exc
+
+    if len(failures) == len(records):
+        ids = ", ".join(f["itemIdentifier"] for f in failures)
+        raise BatchFailed(f"all {len(failures)} message(s) in the batch failed: {ids}")
 
     return {"batchItemFailures": failures, "results": results}
 

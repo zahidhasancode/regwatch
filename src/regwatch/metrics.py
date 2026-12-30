@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from math import sqrt
 from statistics import mean
 
 
@@ -35,6 +36,27 @@ def percentile(values: Sequence[float], p: float) -> float:
     hi = min(lo + 1, len(ordered) - 1)
     frac = pos - lo
     return float(ordered[lo] + (ordered[hi] - ordered[lo]) * frac)
+
+
+#: z for a two-sided 95% interval.
+Z95 = 1.959964
+
+
+def wilson_interval(passed: int, n: int, *, z: float = Z95) -> tuple[float, float]:
+    """The 95% Wilson score interval for `passed` out of `n`.
+
+    This is the noise in a success rate measured on `n` tasks: a second run
+    whose rate falls inside it cannot be told apart from the first. Wilson
+    rather than the normal approximation because golden sets are small and
+    rates sit near 0 or 1, where the normal interval runs past the ends.
+    """
+    if n <= 0:
+        return (0.0, 1.0)
+    p = passed / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return (max(0.0, centre - half), min(1.0, centre + half))
 
 
 @dataclass
