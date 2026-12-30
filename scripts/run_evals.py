@@ -10,6 +10,8 @@
                                                      # every real variant, real cost
     python scripts/run_evals.py --agent real --raw raw --variants specialists,crewai
                                                      # LangGraph's panel against CrewAI's
+    python scripts/run_evals.py --agent real --raw raw --variants specialists --retrieval hybrid
+                                                     # the agent on another search method
 
 The mock proves the loop and says nothing about quality. `--agent real` runs the
 LangGraph agent on a real model, once per variant in `regwatch.evals.real_agent.
@@ -136,6 +138,7 @@ def real_agent_factory(args):
     from regwatch.agent.tracing import Tracing, TracingKeyError
     from regwatch.corpus import Corpus
     from regwatch.evals.real_agent import CappedLLM, GraphAgent, variant_config
+    from regwatch.retrieval import RetrievalUnavailable, build_retriever
     from regwatch.sources.base import RawStore
 
     if os.environ.get("ANTHROPIC_API_KEY"):
@@ -157,7 +160,14 @@ def real_agent_factory(args):
         store = S3RawStore(bucket=args.s3)
     else:
         store = RawStore(args.raw)
-    corpus = Corpus(store=store)
+    try:
+        # Strict: a method that quietly answered with BM25 would report BM25's
+        # score under its own name.
+        corpus = build_retriever(
+            args.retrieval, Corpus(store=store), index_dir=args.index_dir, strict=True
+        )
+    except RetrievalUnavailable as exc:
+        raise SystemExit(f"--retrieval {args.retrieval} cannot run: {exc}") from None
 
     def build(variant: str):
         return GraphAgent(
@@ -187,6 +197,12 @@ def main() -> int:
     ap.add_argument("--model", default=MODEL, help="real agent: model for every step")
     ap.add_argument("--raw", default="raw", help="real agent: raw store with the documents")
     ap.add_argument("--s3", default=None, help="real agent: read documents from this bucket")
+    ap.add_argument(
+        "--retrieval",
+        default="bm25",
+        help="real agent: bm25, vector, hybrid or hybrid+rerank. Stops if it cannot run as itself",
+    )
+    ap.add_argument("--index-dir", default=None, help="real agent: the vector index to search")
     ap.add_argument(
         "--spend-cap",
         type=float,
@@ -250,6 +266,7 @@ def main() -> int:
             default_variants,
             installed,
         )
+        from regwatch.retrieval import RetrievalUnavailable
 
         if args.variants:
             names = args.variants.split(",")
@@ -272,19 +289,27 @@ def main() -> int:
             )
         llm, build, tracing = real_agent_factory(args)
         print(f"\nReal agent, {args.model}, {len(tasks)} tasks, variants: {', '.join(names)}")
-        print(f"Spend cap ${args.spend_cap:.2f}. LangSmith tracing: {tracing.describe()}.\n")
+        print(
+            f"Search: {args.retrieval}. Spend cap ${args.spend_cap:.2f}. "
+            f"LangSmith tracing: {tracing.describe()}.\n"
+        )
         try:
             for r in range(args.repeat):
                 for name in names:
                     label = name if args.repeat == 1 else f"{name}#{r + 1}"
-                    rep = run_suite(build(name), tasks, variant=label, abort_on=(SpendCapReached,))
+                    rep = run_suite(
+                        build(name),
+                        tasks,
+                        variant=label,
+                        abort_on=(SpendCapReached, RetrievalUnavailable),
+                    )
                     reports.append(rep)
                     s = rep.summary
                     print(
                         f"  {label:<22} {s.passed}/{s.n} passed  "
                         f"${s.cost_total_usd:.4f}  (spent so far ${llm.spent_usd:.4f})"
                     )
-        except SpendCapReached as exc:
+        except (SpendCapReached, RetrievalUnavailable) as exc:
             print(f"\nSTOPPED: {exc}. Completed variants are reported below.", file=sys.stderr)
         finally:
             tracing.flush()
@@ -308,6 +333,7 @@ def main() -> int:
             "golden": args.golden,
             "agent": args.agent,
             "model": args.model if args.agent == "real" else "mock",
+            "retrieval": args.retrieval if args.agent == "real" else None,
             "tasks": len(tasks),
             "unsure_excluded": len(unsure),
             "placeholders": len(placeholders),

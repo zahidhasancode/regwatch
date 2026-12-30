@@ -26,6 +26,11 @@ from ..telemetry import MemorySink, Recorder, RunRecord, Status
 # It is responsible for opening its own steps; the harness owns the run.
 AgentFn = Callable[[dict[str, Any], Recorder], dict[str, Any]]
 
+#: What the report keeps of an agent's result, beside pass or fail. A refused
+#: brief is worth nothing to a diagnosis without the check that refused it, and
+#: finding out afterwards means paying for the run again.
+DETAIL_KEYS = ("outcome", "cite_errors", "error")
+
 
 @dataclass
 class Task:
@@ -71,6 +76,7 @@ class Report:
                     "failure_kind": o.failure_kind,
                     "latency_ms": round(o.latency_ms, 1),
                     "cost_usd": round(o.cost_usd, 6),
+                    "detail": o.detail,
                 }
                 for o in self.outcomes
             ],
@@ -152,6 +158,7 @@ def run_suite(
                 failure_kind=None if passed else kind,
                 cost_by_step=run.cost_by_step(),
                 latency_by_step_ms=run.latency_by_step_ms(),
+                detail={k: result[k] for k in DETAIL_KEYS if result.get(k)},
             )
         )
 

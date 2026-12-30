@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import json
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -169,3 +172,52 @@ def test_a_run_of_every_variant_leaves_out_one_whose_extra_is_missing(monkeypatc
 
     monkeypatch.setattr(real_agent, "installed", lambda v: True)
     assert default_variants() == (list(VARIANTS), [])
+
+
+def test_a_refused_brief_is_reported_with_the_check_that_refused_it():
+    def agent(task_input, rec):
+        return {"relevant": False, "outcome": "cite_check_failed", "cite_errors": ["figure:51"]}
+
+    report = run_suite(agent, [task(True)], variant="single").to_dict()
+
+    assert report["outcomes"][0]["detail"] == {
+        "outcome": "cite_check_failed",
+        "cite_errors": ["figure:51"],
+    }
+
+
+def _run_evals():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_evals.py"
+    spec = importlib.util.spec_from_file_location("run_evals", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _factory_args(tmp_path, retrieval: str) -> argparse.Namespace:
+    return argparse.Namespace(
+        model="claude-haiku-4-5",
+        spend_cap=0.01,
+        s3=None,
+        raw=str(tmp_path),
+        retrieval=retrieval,
+        index_dir=str(tmp_path / "no-index"),
+    )
+
+
+@pytest.fixture
+def _key(monkeypatch, offline):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "0" * 40)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
+
+
+def test_the_agent_searches_with_the_method_asked_for(tmp_path, _key):
+    _, build, _ = _run_evals().real_agent_factory(_factory_args(tmp_path, "bm25"))
+
+    assert build("single").corpus.describe()["variant"] == "bm25"
+
+
+def test_a_search_method_that_cannot_run_stops_the_eval_before_any_call(tmp_path, _key):
+    """Falling back would report BM25's score under the other method's name."""
+    with pytest.raises(SystemExit, match="--retrieval hybrid cannot run"):
+        _run_evals().real_agent_factory(_factory_args(tmp_path, "hybrid"))

@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from math import sqrt
 from statistics import mean
+from typing import Any
 
 
 def percentile(values: Sequence[float], p: float) -> float:
@@ -113,6 +114,8 @@ class Outcome:
     failure_kind: str | None = None
     cost_by_step: dict[str, float] = field(default_factory=dict)
     latency_by_step_ms: dict[str, float] = field(default_factory=dict)
+    #: Why the task ended as it did, in the agent's own words: see harness.DETAIL_KEYS.
+    detail: dict[str, Any] = field(default_factory=dict)
 
 
 def summarise(outcomes: Iterable[Outcome], *, variant: str = "baseline") -> Summary:
